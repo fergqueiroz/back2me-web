@@ -2,6 +2,7 @@ import { Suspense } from "react";
 import { Inter } from "next/font/google";
 import MarketingTracker from "@/components/MarketingTracker";
 import MetaPixel from "@/components/MetaPixel";
+import GoogleAnalytics from "@/components/GoogleAnalytics";
 import "./globals.css";
 
 const inter = Inter({
@@ -27,6 +28,7 @@ export default function RootLayout({ children }) {
       <body>
         <Suspense fallback={null}>
           <MetaPixel />
+          <GoogleAnalytics gaId="G-X9JXKC83C5" />
         </Suspense>
         <MarketingTracker />
         {children}
