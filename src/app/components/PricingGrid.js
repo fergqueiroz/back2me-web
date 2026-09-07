@@ -30,7 +30,7 @@ export default function PricingGrid() {
       monthlyEquivalent: '5.75',
       buttonTxt: 'Protect 6 Items',
       featured: true,
-      badge: 'Best Value'
+      badge: 'Most Popular'
     },
     {
       id: 'elite',
@@ -68,8 +68,8 @@ export default function PricingGrid() {
           <div className="toggle-knob"></div>
         </button>
         <div className="toggle-yearly-box">
-          <span className={`toggle-label ${billingCycle === 'yearly' ? 'active' : ''}`}>Annually</span>
-          <span className="save-badge" style={{ background: '#3b82f6', animation: 'pulse 2s infinite' }}>Save ~20%</span>
+          <span className={`toggle-label ${billingCycle === 'yearly' ? 'active' : ''}`}>Yearly</span>
+          <span className="save-badge">2 Months Free</span>
         </div>
       </div>
 
@@ -77,7 +77,7 @@ export default function PricingGrid() {
       <div className="pricing-grid">
         {plans.map((plan) => (
           <div key={plan.name} className={`pricing-card ${plan.featured ? 'featured' : ''}`}>
-            {plan.featured && <div className="pricing-badge" style={{ background: 'linear-gradient(90deg, #3b82f6, #8b5cf6)' }}>{plan.badge}</div>}
+            {plan.featured && <div className="pricing-badge">{plan.badge}</div>}
             <h3>{plan.name}</h3>
             <p className="pricing-sub">{plan.tagline}</p>
             
@@ -91,7 +91,7 @@ export default function PricingGrid() {
             </div>
             
             {billingCycle === 'yearly' ? (
-              <div style={{ fontSize: '0.85rem', color: '#94a3b8', marginTop: '-10px', marginBottom: '20px', textAlign: 'center' }}>
+              <div style={{ fontSize: '0.85rem', color: '#64748b', marginTop: '-10px', marginBottom: '20px', textAlign: 'center' }}>
                 Billed annually (${plan.yearlyPrice})
               </div>
             ) : (
@@ -103,7 +103,7 @@ export default function PricingGrid() {
             <ul className="pricing-features">
               {commonFeatures.map((feature, i) => (
                 <li key={i}>
-                  <span className="feature-check" style={{ color: plan.featured ? '#3b82f6' : '#22c55e' }}>✓</span>
+                  <span className="feature-check">✓</span>
                   {feature}
                 </li>
               ))}
@@ -111,8 +111,7 @@ export default function PricingGrid() {
 
             <Link 
               href={`/checkout?plan=${plan.id}&billing=${billingCycle}`}
-              className={`btn ${plan.featured ? 'btn-navy' : 'btn-outline'}`}
-              style={plan.featured ? { background: 'linear-gradient(90deg, #3b82f6, #8b5cf6)', color: 'white', border: 'none' } : {}}
+              className={`btn ${plan.featured ? 'btn-orange' : 'btn-outline'}`}
             >
               {plan.buttonTxt}
             </Link>
