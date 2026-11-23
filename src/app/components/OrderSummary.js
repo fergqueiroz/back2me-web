@@ -1,6 +1,17 @@
 'use client';
 
-export default function OrderSummary({ planDetails, items, billingCycle, shippingInfo, onProceed, processing, currentStep }) {
+export default function OrderSummary({ 
+  planDetails, 
+  items, 
+  billingCycle, 
+  shippingInfo, 
+  onProceed, 
+  processing, 
+  currentStep,
+  taxAmount = null,
+  taxBreakdown = null,
+  amountDue = null,
+}) {
   const hardwareTotal = items.reduce((sum, item) => sum + (item.price * item.quantity), 0);
   const totalItemsCount = items.reduce((sum, item) => sum + item.quantity, 0);
   
@@ -12,15 +23,27 @@ export default function OrderSummary({ planDetails, items, billingCycle, shippin
   const recurringTotal = parseFloat(baseSubscription) + totalExtraFee;
   
   const shippingCost = shippingInfo ? shippingInfo.price : 0;
-  const initialTotal = hardwareTotal + shippingCost + recurringTotal;
+  const subtotalBeforeTax = hardwareTotal + shippingCost + recurringTotal;
 
   // Determine button text and visibility
   // Step 3: Payment button is inside PaymentStage, so hide the sidebar button
   const showButton = currentStep !== 3;
   let buttonLabel = 'Complete Information';
   if (onProceed) {
-    buttonLabel = processing ? 'Setting up payment...' : 'Proceed to Secure Payment →';
+    if (processing) {
+      buttonLabel = 'Setting up payment...';
+    } else if (currentStep === 2 && (!shippingInfo || !shippingInfo.isValid)) {
+      buttonLabel = 'Complete Delivery Address';
+    } else {
+      buttonLabel = 'Proceed to Secure Payment →';
+    }
   }
+
+  // Exact Stripe invoice amount due is displayed on Step 3 once calculated.
+  // In earlier steps, or if tax was invalidated, display the pre-tax total (never display fake/estimated tax).
+  const finalTotalToday = (currentStep === 3 && amountDue != null) 
+    ? amountDue 
+    : subtotalBeforeTax;
 
   return (
     <div className="order-summary-sidebar">
@@ -92,11 +115,33 @@ export default function OrderSummary({ planDetails, items, billingCycle, shippin
           </div>
         </div>
 
+        {/* Sales Tax Line */}
+        <div className="summary-section">
+          <div className="summary-row sub">
+            <span>Sales Tax</span>
+            <span id="order-summary-tax-value">
+              {currentStep === 3 && taxAmount != null ? (
+                taxAmount === 0 ? '$0.00' : `$${taxAmount.toFixed(2)}`
+              ) : (
+                <em style={{fontSize: '0.8rem', color: '#64748b'}}>Calculated at payment step</em>
+              )}
+            </span>
+          </div>
+          {currentStep === 3 && taxBreakdown && taxBreakdown.length > 0 && (
+            <div className="summary-row sub-detail">
+              <span>Jurisdiction Tax</span>
+              <span>
+                {taxBreakdown.map(t => `${t.tax_rate_details?.tax_type?.toUpperCase() || 'Sales Tax'}: $${(t.amount / 100).toFixed(2)}`).join(', ')}
+              </span>
+            </div>
+          )}
+        </div>
+
         {/* Final Total Today */}
         <div className="summary-section final-total-section">
           <div className="summary-row total">
             <span>Total to pay today:</span>
-            <strong>${initialTotal.toFixed(2)}</strong>
+            <strong id="order-summary-total-value">${finalTotalToday.toFixed(2)}</strong>
           </div>
         </div>
 
@@ -105,7 +150,8 @@ export default function OrderSummary({ planDetails, items, billingCycle, shippin
             className={`btn btn-orange w-full ${processing ? 'loading' : ''}`} 
             style={{ marginTop: '24px' }}
             onClick={onProceed}
-            disabled={!onProceed || !shippingInfo || processing}
+            disabled={!onProceed || !shippingInfo || !shippingInfo.isValid || processing}
+            id="order-summary-proceed-btn"
           >
             {processing ? (
               <span className="btn-loading-content">

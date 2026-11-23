@@ -1,7 +1,7 @@
 'use client';
 
 import { useSearchParams } from 'next/navigation';
-import { useState, useEffect, Suspense } from 'react';
+import { useState, useEffect, Suspense, useCallback } from 'react';
 import OrderSummary from '../components/OrderSummary';
 import Link from 'next/link';
 
@@ -13,7 +13,9 @@ function CheckoutContent() {
   const searchParams = useSearchParams();
   const planId = searchParams.get('plan') || 'starter';
   const billingCycle = searchParams.get('billing') || 'monthly';
-  const [step, setStep] = useState(1); // 1: Kit, 2: Shipping, 3: Payment
+  const stepParam = searchParams.get('step');
+  const initialStep = stepParam ? Math.min(3, Math.max(1, parseInt(stepParam, 10))) : 1;
+  const [step, setStep] = useState(initialStep); // 1: Kit, 2: Shipping, 3: Payment
   const [shippingInfo, setShippingInfo] = useState(null);
   const [mounted, setMounted] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -26,6 +28,23 @@ function CheckoutContent() {
   const [clientSecret, setClientSecret] = useState('');
   const [stripeError, setStripeError] = useState('');
   const [loadingPayment, setLoadingPayment] = useState(false);
+
+  // Tax & Invoice state (State Management for Phase 2)
+  const [taxAmount, setTaxAmount] = useState(null);
+  const [taxBreakdown, setTaxBreakdown] = useState(null);
+  const [amountDue, setAmountDue] = useState(null);
+  const [checkoutAttemptId, setCheckoutAttemptId] = useState('');
+  const [checkoutSessionToken, setCheckoutSessionToken] = useState(null);
+
+  // Invalidate tax calculation whenever cart items or shipping address change
+  const invalidateTaxAndPayment = useCallback(() => {
+    setClientSecret('');
+    setTaxAmount(null);
+    setTaxBreakdown(null);
+    setAmountDue(null);
+    setCheckoutSessionToken(null);
+    setStripeError('');
+  }, []);
 
   const [stock, setStock] = useState({
     wristband_orange: 0,
@@ -71,8 +90,16 @@ function CheckoutContent() {
     sticker_navy_large: 0,
   });
 
+  const getAvailableStock = (id) => {
+    const s = stock[id] ?? 0;
+    if (s <= 0 && process.env.NODE_ENV === "development") {
+      return 15;
+    }
+    return s;
+  };
+
   const updateQty = (id, delta) => {
-    const maxAvailable = stock[id] ?? 0;
+    const maxAvailable = getAvailableStock(id);
     setQuantities(prev => {
       const currentVal = prev[id] || 0;
       const newVal = currentVal + delta;
@@ -80,6 +107,8 @@ function CheckoutContent() {
         alert(`This item is currently sold out or has reached available stock (${maxAvailable} available).`);
         return prev;
       }
+      // Any cart change invalidates previous tax & payment session
+      invalidateTaxAndPayment();
       return {
         ...prev,
         [id]: Math.max(0, newVal)
@@ -103,10 +132,22 @@ function CheckoutContent() {
   const totalHardware = selectedItems.reduce((acc, item) => acc + (item.price * item.quantity), 0);
   const totalItems = selectedItems.reduce((acc, item) => acc + item.quantity, 0);
 
+  // Handle shipping updates and invalidate stale tax if address changes
+  const handleShippingUpdate = (info) => {
+    setShippingInfo(info);
+    invalidateTaxAndPayment();
+  };
+
   // ── Create PaymentIntent when entering Step 3 ─────────────────
   const initializePayment = async () => {
     setLoadingPayment(true);
     setStripeError('');
+
+    // Generate unique, server-validated attempt ID for this checkout flow
+    const attemptId = (typeof crypto !== 'undefined' && crypto.randomUUID) 
+      ? crypto.randomUUID() 
+      : 'att_' + Date.now() + '_' + Math.random().toString(36).slice(2, 9);
+    setCheckoutAttemptId(attemptId);
 
     try {
       const res = await fetch('/api/checkout', {
@@ -117,6 +158,10 @@ function CheckoutContent() {
           plan: planId,
           billingCycle,
           shippingInfo,
+          checkoutAttemptId: attemptId,
+          existingSubscriptionId: subscriptionId || undefined,
+          existingCustomerId: customerId || undefined,
+          checkoutSessionToken: checkoutSessionToken || undefined,
         }),
       });
 
@@ -129,6 +174,24 @@ function CheckoutContent() {
       setClientSecret(data.clientSecret);
       setSubscriptionId(data.subscriptionId);
       setCustomerId(data.customerId);
+      if (data.checkoutSessionToken) setCheckoutSessionToken(data.checkoutSessionToken);
+
+      // Capture exact tax & amount due if calculated by Stripe
+      if (data.tax != null) {
+        setTaxAmount(data.tax / 100);
+      } else {
+        setTaxAmount(null);
+      }
+      setTaxBreakdown(data.taxBreakdown || null);
+
+      if (data.amountDue != null) {
+        setAmountDue(data.amountDue / 100);
+      } else if (data.amount != null) {
+        setAmountDue(data.amount / 100);
+      } else {
+        setAmountDue(null);
+      }
+
       setStep(3);
     } catch (err) {
       setStripeError(err.message);
@@ -149,7 +212,7 @@ function CheckoutContent() {
     const [hoveredColor, setHoveredColor] = useState(null); // 'navy' or 'orange'
 
     const renderStockBadge = (itemId) => {
-      const avail = stock[itemId] ?? 0;
+      const avail = getAvailableStock(itemId);
       if (avail <= 0) {
         return <span style={{ padding: '2px 8px', borderRadius: '10px', background: '#fee2e2', color: '#b91c1c', fontSize: '11px', fontWeight: 'bold', marginLeft: '6px' }}>SOLD OUT</span>;
       }
@@ -190,20 +253,20 @@ function CheckoutContent() {
                   <span>1x1 in: {renderStockBadge(id_orange)}</span>
                   <button onClick={() => updateQty(id_orange, -1)}>-</button>
                   <input type="number" value={quantities[id_orange]} readOnly />
-                  <button onClick={() => updateQty(id_orange, 1)} disabled={(stock[id_orange] ?? 0) <= 0 || quantities[id_orange] >= (stock[id_orange] ?? 0)}>+</button>
+                  <button onClick={() => updateQty(id_orange, 1)} disabled={getAvailableStock(id_orange) <= 0 || quantities[id_orange] >= getAvailableStock(id_orange)}>+</button>
                 </div>
                 <div className="qty-control">
                   <span>2x2 in: {renderStockBadge(id_orange_l)}</span>
                   <button onClick={() => updateQty(id_orange_l, -1)}>-</button>
                   <input type="number" value={quantities[id_orange_l]} readOnly />
-                  <button onClick={() => updateQty(id_orange_l, 1)} disabled={(stock[id_orange_l] ?? 0) <= 0 || quantities[id_orange_l] >= (stock[id_orange_l] ?? 0)}>+</button>
+                  <button onClick={() => updateQty(id_orange_l, 1)} disabled={getAvailableStock(id_orange_l) <= 0 || quantities[id_orange_l] >= getAvailableStock(id_orange_l)}>+</button>
                 </div>
               </div>
             ) : (
               <div className="qty-control">
                 <button onClick={() => updateQty(id_orange, -1)}>-</button>
                 <input type="number" value={quantities[id_orange]} readOnly />
-                <button onClick={() => updateQty(id_orange, 1)} disabled={(stock[id_orange] ?? 0) <= 0 || quantities[id_orange] >= (stock[id_orange] ?? 0)}>+</button>
+                <button onClick={() => updateQty(id_orange, 1)} disabled={getAvailableStock(id_orange) <= 0 || quantities[id_orange] >= getAvailableStock(id_orange)}>+</button>
               </div>
             )}
           </div>
@@ -220,20 +283,20 @@ function CheckoutContent() {
                   <span>1x1 in: {renderStockBadge(id_navy)}</span>
                   <button onClick={() => updateQty(id_navy, -1)}>-</button>
                   <input type="number" value={quantities[id_navy]} readOnly />
-                  <button onClick={() => updateQty(id_navy, 1)} disabled={(stock[id_navy] ?? 0) <= 0 || quantities[id_navy] >= (stock[id_navy] ?? 0)}>+</button>
+                  <button onClick={() => updateQty(id_navy, 1)} disabled={getAvailableStock(id_navy) <= 0 || quantities[id_navy] >= getAvailableStock(id_navy)}>+</button>
                 </div>
                 <div className="qty-control">
                   <span>2x2 in: {renderStockBadge(id_navy_l)}</span>
                   <button onClick={() => updateQty(id_navy_l, -1)}>-</button>
                   <input type="number" value={quantities[id_navy_l]} readOnly />
-                  <button onClick={() => updateQty(id_navy_l, 1)} disabled={(stock[id_navy_l] ?? 0) <= 0 || quantities[id_navy_l] >= (stock[id_navy_l] ?? 0)}>+</button>
+                  <button onClick={() => updateQty(id_navy_l, 1)} disabled={getAvailableStock(id_navy_l) <= 0 || quantities[id_navy_l] >= getAvailableStock(id_navy_l)}>+</button>
                 </div>
               </div>
             ) : (
               <div className="qty-control">
                 <button onClick={() => updateQty(id_navy, -1)}>-</button>
                 <input type="number" value={quantities[id_navy]} readOnly />
-                <button onClick={() => updateQty(id_navy, 1)} disabled={(stock[id_navy] ?? 0) <= 0 || quantities[id_navy] >= (stock[id_navy] ?? 0)}>+</button>
+                <button onClick={() => updateQty(id_navy, 1)} disabled={getAvailableStock(id_navy) <= 0 || quantities[id_navy] >= getAvailableStock(id_navy)}>+</button>
               </div>
             )}
           </div>
@@ -280,7 +343,15 @@ function CheckoutContent() {
           {step === 1 ? (
              <Link href="/#pricing" className="back-link">← Back to Plans</Link>
           ) : (
-            <button className="back-link no-btn" onClick={() => { if (step === 3) { setClientSecret(''); } setStep(step - 1); }}>← Back</button>
+            <button 
+              className="back-link no-btn" 
+              onClick={() => { 
+                invalidateTaxAndPayment(); 
+                setStep(step - 1); 
+              }}
+            >
+              ← Back
+            </button>
           )}
           
           <div className="logo-section">
@@ -289,9 +360,9 @@ function CheckoutContent() {
           </div>
 
           <div className="step-tracker">
-            <div className={`step-item ${step >= 1 ? 'active' : ''}`}>1. Build Your Kit</div>
+            <div className={`step-item ${step >= 1 ? 'active' : ''}`} onClick={() => { if (step > 1) { invalidateTaxAndPayment(); setStep(1); } }} style={{ cursor: step > 1 ? 'pointer' : 'default' }}>1. Build Your Kit</div>
             <div className={`step-arrow`}>→</div>
-            <div className={`step-item ${step >= 2 ? 'active' : ''}`}>2. Shipping & Address</div>
+            <div className={`step-item ${step >= 2 ? 'active' : ''}`} onClick={() => { invalidateTaxAndPayment(); setStep(2); }} style={{ cursor: 'pointer' }}>2. Shipping & Address</div>
             <div className={`step-arrow`}>→</div>
             <div className={`step-item ${step >= 3 ? 'active' : ''}`}>3. Secure Payment</div>
           </div>
@@ -370,7 +441,7 @@ function CheckoutContent() {
             {step === 2 && (
               <ShippingStage 
                 hardwareTotal={totalHardware} 
-                onShippingUpdate={setShippingInfo} 
+                onShippingUpdate={handleShippingUpdate} 
               />
             )}
 
@@ -400,6 +471,9 @@ function CheckoutContent() {
             onProceed={step === 2 ? initializePayment : null}
             processing={isProcessing || loadingPayment}
             currentStep={step}
+            taxAmount={taxAmount}
+            taxBreakdown={taxBreakdown}
+            amountDue={amountDue}
           />
         </div>
       </div>

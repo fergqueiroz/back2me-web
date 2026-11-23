@@ -343,6 +343,23 @@ async function handleCheckoutSessionCompleted(session) {
     return;
   }
 
+  // Idempotency safeguard: Check if label was already generated for this shipment to prevent duplicate postage purchases on webhook retries
+  try {
+    const adminClientInit = createAdminClient();
+    const { data: existingShipment } = await adminClientInit
+      .from('shipments')
+      .select('id, status, tracking_code, label_url')
+      .eq('id', b2m_shipment_id)
+      .single();
+
+    if (existingShipment?.status === 'label_generated' && existingShipment?.label_url) {
+      console.log(`[Webhook] ⏩ Shipment ${b2m_shipment_id} already has a generated label (${existingShipment.tracking_code}). Skipping duplicate EasyPost purchase.`);
+      return;
+    }
+  } catch (checkErr) {
+    console.warn('[Webhook] Non-critical idempotency check warning:', checkErr.message);
+  }
+
   let shipmentToBuy = easypost_shipment_id;
   let rateToBuy = easypost_rate_id;
 
