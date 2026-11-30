@@ -6,6 +6,7 @@ import Link from 'next/link';
 
 export default function SubscriptionPage() {
   const [profile, setProfile] = useState(null);
+  const [subBilling, setSubBilling] = useState(null);
   const [tagsCount, setTagsCount] = useState(0);
   const [loading, setLoading] = useState(true);
   const [portalLoading, setPortalLoading] = useState(false);
@@ -20,13 +21,21 @@ export default function SubscriptionPage() {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
 
-      const [profileRes, tagsRes] = await Promise.all([
+      const [profileRes, tagsRes, subDetailsRes] = await Promise.all([
         supabase.from('profiles').select('*').eq('id', user.id).single(),
-        supabase.from('tags').select('id', { count: 'exact', head: true }).eq('user_id', user.id).eq('status', 'active')
+        supabase.from('tags').select('id', { count: 'exact', head: true }).eq('user_id', user.id).neq('status', 'deactivated'),
+        fetch('/api/checkout/existing-subscriber')
+          .then(async (r) => ({ ok: r.ok, data: await r.json().catch(() => ({})) }))
+          .catch(() => ({ ok: false, data: null }))
       ]);
 
       if (profileRes.data) setProfile(profileRes.data);
       if (tagsRes.count !== null) setTagsCount(tagsRes.count);
+      if (subDetailsRes?.ok && subDetailsRes.data) {
+        setSubBilling(subDetailsRes.data);
+      } else {
+        setSubBilling(null);
+      }
     } catch (err) {
       console.error('Failed to load subscription data:', err);
     } finally {
@@ -68,7 +77,25 @@ export default function SubscriptionPage() {
     elite: { name: 'Elite 12', limit: 12, price: '$9.90', features: ['Global Recovery Network', 'Secure Private Chat', 'Scan Alerts', 'Priority Support', 'VIP Recovery'] }
   };
 
-  const currentPlan = plans[profile?.plan] || plans.starter;
+  const currentPlan = plans[subBilling?.plan || profile?.plan] || plans.starter;
+  const isActiveSubscriber = profile?.plan_status === 'active' && Boolean(profile?.subscription_id);
+  const hasVerifiedLiveBilling =
+    (subBilling?.billingCycle === 'year' || subBilling?.billingCycle === 'month') &&
+    subBilling?.currentRecurringCostCents !== null &&
+    subBilling?.currentRecurringCostCents !== undefined &&
+    Number.isFinite(Number(subBilling.currentRecurringCostCents));
+
+  const displayedPrice = hasVerifiedLiveBilling
+    ? `$${(Number(subBilling.currentRecurringCostCents) / 100).toFixed(2)}`
+    : isActiveSubscriber
+      ? '—'
+      : currentPlan.price;
+
+  const displayedInterval = hasVerifiedLiveBilling
+    ? (subBilling.billingCycle === 'year' ? 'per year' : 'per month')
+    : isActiveSubscriber
+      ? 'billing details unavailable'
+      : 'per month';
 
   return (
     <div className="dash-page">
@@ -84,8 +111,8 @@ export default function SubscriptionPage() {
               <div>
                 <h2 style={{ fontSize: '1.4rem', color: '#1a2744', margin: '0 0 8px' }}>{currentPlan.name}</h2>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                  <span style={{ fontSize: '1.6rem', fontWeight: 'bold', color: 'var(--orange)' }}>{currentPlan.price}</span>
-                  <span style={{ color: '#888', fontSize: '0.9rem' }}>per month</span>
+                  <span style={{ fontSize: '1.6rem', fontWeight: 'bold', color: 'var(--orange)' }}>{displayedPrice}</span>
+                  <span style={{ color: '#888', fontSize: '0.9rem' }}>{displayedInterval}</span>
                 </div>
               </div>
               <span className={`dash-stat-status ${profile?.plan_status === 'active' ? 'active' : 'warning'}`} style={{ position: 'static' }}>
@@ -139,11 +166,20 @@ export default function SubscriptionPage() {
             >
               {portalLoading ? 'Redirecting...' : 'Manage Billing & Plan'}
             </button>
-            {!profile?.stripe_customer_id && (
+            {profile?.plan_status !== 'active' ? (
+              <div style={{ marginTop: '16px', padding: '16px', background: '#fff7ed', border: '1px solid #fdba74', borderRadius: '12px' }}>
+                <p style={{ fontSize: '0.85rem', color: '#9a3412', margin: '0 0 12px', fontWeight: '600' }}>
+                  No active protection plan found. Choose a plan to activate full coverage and receive physical hardware tags.
+                </p>
+                <Link href="/#pricing" className="btn btn-orange" style={{ fontSize: '0.88rem', padding: '10px 18px', display: 'inline-block' }}>
+                  Choose Your Plan →
+                </Link>
+              </div>
+            ) : !profile?.stripe_customer_id ? (
               <p style={{ fontSize: '0.75rem', color: '#d97706', marginTop: '12px' }}>
                 No billing account associated. If you just purchased, the system is still syncing.
               </p>
-            )}
+            ) : null}
           </div>
           
         </div>
@@ -168,9 +204,12 @@ export default function SubscriptionPage() {
 
           <div>
             <h4 style={{ fontSize: '0.9rem', color: '#333', margin: '0 0 8px' }}>Can I buy more tags?</h4>
-            <p style={{ fontSize: '0.8rem', color: '#888', margin: 0, lineHeight: 1.5 }}>
-               Yes! You can order additional hardware from our store and link them to your existing subscription limits.
+            <p style={{ fontSize: '0.8rem', color: '#888', margin: '0 0 10px', lineHeight: 1.5 }}>
+               Yes! You can order additional hardware with automatic smart capacity optimization.
             </p>
+            <Link href={profile?.plan_status === 'active' ? "/dashboard/order" : "/#pricing"} className="btn btn-outline" style={{ fontSize: '0.8rem', padding: '6px 14px' }}>
+              {profile?.plan_status === 'active' ? "Order Hardware →" : "Choose Your Plan →"}
+            </Link>
           </div>
         </div>
 

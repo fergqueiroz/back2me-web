@@ -23,6 +23,7 @@ export default function OrderSummary({
   const recurringTotal = parseFloat(baseSubscription) + totalExtraFee;
   
   const shippingCost = shippingInfo ? shippingInfo.price : 0;
+  const oneTimePaymentTotal = hardwareTotal + shippingCost;
   const subtotalBeforeTax = hardwareTotal + shippingCost + recurringTotal;
 
   // Determine button text and visibility
@@ -61,7 +62,21 @@ export default function OrderSummary({
           </div>
           <div className="summary-row">
             <span>Coverage:</span>
-            <span>{planDetails.limit} items covered</span>
+            <span id="order-summary-coverage-included">
+              {planDetails.limit} included {planDetails.limit === 1 ? 'item' : 'items'}
+            </span>
+          </div>
+          {extraItemsCount > 0 && (
+            <div className="summary-row sub extra" id="order-summary-coverage-extra-row">
+              <span>+ {extraItemsCount} extra {extraItemsCount === 1 ? 'item' : 'items'}</span>
+              <span></span>
+            </div>
+          )}
+          <div className="summary-row" style={{ fontWeight: '600', color: 'var(--navy)' }}>
+            <span>Total Coverage:</span>
+            <span id="order-summary-coverage-total">
+              {Math.max(planDetails.limit, totalItemsCount)} {Math.max(planDetails.limit, totalItemsCount) === 1 ? 'item covered' : 'items covered'}
+            </span>
           </div>
         </div>
 
@@ -76,6 +91,10 @@ export default function OrderSummary({
               <span>${(item.price * item.quantity).toFixed(2)}</span>
             </div>
           ))}
+          <div className="summary-row sub" style={{ fontWeight: '600', color: 'var(--navy)', borderTop: '1px dotted var(--border-gray)', paddingTop: '6px', marginTop: '6px' }}>
+            <span>Hardware Subtotal:</span>
+            <span id="order-summary-hardware-subtotal">${hardwareTotal.toFixed(2)}</span>
+          </div>
           <div className="summary-row sub">
             <span>Shipping</span>
             <span>
@@ -92,6 +111,12 @@ export default function OrderSummary({
               <span>{shippingInfo.days}</span>
             </div>
           )}
+          <div className="summary-row total hardware-summary-row" style={{ marginTop: '10px', paddingTop: '10px', borderTop: '1px solid var(--border-gray)', fontSize: '0.98rem' }}>
+            <span>One-Time Payment Total:</span>
+            <strong id="order-summary-one-time-total" style={{ fontSize: '1.15rem', color: 'var(--navy)' }}>
+              ${oneTimePaymentTotal.toFixed(2)}
+            </strong>
+          </div>
         </div>
 
         {/* Subscription Costs */}
@@ -127,14 +152,7 @@ export default function OrderSummary({
               )}
             </span>
           </div>
-          {currentStep === 3 && taxBreakdown && taxBreakdown.length > 0 && (
-            <div className="summary-row sub-detail">
-              <span>Jurisdiction Tax</span>
-              <span>
-                {taxBreakdown.map(t => `${t.tax_rate_details?.tax_type?.toUpperCase() || 'Sales Tax'}: $${(t.amount / 100).toFixed(2)}`).join(', ')}
-              </span>
-            </div>
-          )}
+
         </div>
 
         {/* Final Total Today */}

@@ -26,11 +26,21 @@ export async function POST(req) {
     // Grab Tag to find Tag-Specific Phone or fallback to Owner Profile
     const { data: tag, error: tagErr } = await supabaseAdmin
       .from('tags')
-      .select('user_id, phone')
+      .select('user_id, phone, status')
       .eq('id', tagId)
       .single();
 
     if (tagErr || !tag) throw new Error("Tag not found.");
+
+    if (tag.status === "deactivated") {
+      twiml.say("This tag has been permanently deactivated. Calling the owner is disabled.");
+      return new Response(twiml.toString(), { headers: { "Content-Type": "text/xml" } });
+    }
+
+    if (tag.status !== "active") {
+      twiml.say("This tag is not active. The call cannot be completed.");
+      return new Response(twiml.toString(), { headers: { "Content-Type": "text/xml" } });
+    }
 
     let numberToDial = tag.phone;
 

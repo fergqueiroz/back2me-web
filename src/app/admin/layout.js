@@ -30,6 +30,7 @@ export default function AdminLayout({ children }) {
 
   const navItems = [
     { href: '/admin', label: 'Overview', icon: '📊' },
+    { href: '/admin/orders', label: 'Orders', icon: '🛍️' },
     { href: '/admin/marketing', label: 'Marketing', icon: '📈' },
     { href: '/admin/inventory', label: 'Merchandise (Stock)', icon: '🧮' },
     { href: '/admin/users', label: 'Customers', icon: '👥' },

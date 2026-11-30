@@ -10,9 +10,11 @@ export default function GoogleAnalytics({ gaId }) {
 
   useEffect(() => {
     if (pathname && window.gtag) {
-      const url = pathname + searchParams.toString();
-      window.gtag('config', gaId, {
+      const search = searchParams.toString();
+      const url = pathname + (search ? `?${search}` : '');
+      window.gtag('event', 'page_view', {
         page_path: url,
+        page_title: document.title,
       });
     }
   }, [pathname, searchParams, gaId]);
@@ -32,7 +34,7 @@ export default function GoogleAnalytics({ gaId }) {
             function gtag(){dataLayer.push(arguments);}
             gtag('js', new Date());
             gtag('config', '${gaId}', {
-              page_path: window.location.pathname,
+              send_page_view: false
             });
           `,
         }}

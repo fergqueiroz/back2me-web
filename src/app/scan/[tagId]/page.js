@@ -43,7 +43,7 @@ export default async function ScanPage({ params }) {
     notFound();
   }
 
-  const isUnactivated = ['unregistered', 'generated', 'manufactured', 'in_stock', 'sold'].includes(tag.status);
+  const isUnactivated = ['unregistered', 'generated', 'manufactured', 'in_stock', 'sold', 'shipped'].includes(tag.status);
   if (isUnactivated) {
     return (
       <div className="scan-public-page">
@@ -51,6 +51,17 @@ export default async function ScanPage({ params }) {
           <h2>This tag has not been activated.</h2>
           <p>If you own this tag, please log in to your dashboard to activate it.</p>
           <Link href={`/login?next=${encodeURIComponent(`/dashboard/tags/activate?code=${tag.qr_code}`)}`} className="btn btn-navy">Log In to Activate</Link>
+        </div>
+      </div>
+    );
+  }
+
+  if (tag.status === 'deactivated') {
+    return (
+      <div className="scan-public-page">
+        <div className="scan-container text-center">
+          <h2>This tag has been permanently deactivated.</h2>
+          <p>This tag is no longer active and cannot be used to contact the owner.</p>
         </div>
       </div>
     );

@@ -198,6 +198,28 @@ export function CustomerDangerZone({ user }) {
 export function TagStatusToggle({ tagId, currentStatus, userId }) {
   const [isPending, startTransition] = useTransition();
 
+  // Safeguard 5: Permanently block reactivation for Deactivated tags, including for administrators
+  if (currentStatus === "deactivated") {
+    return (
+      <span
+        style={{
+          padding: "4px 8px",
+          backgroundColor: "#f3f4f6",
+          color: "#9ca3af",
+          borderRadius: "4px",
+          fontSize: "11px",
+          fontWeight: "bold",
+          cursor: "not-allowed",
+          textTransform: "uppercase",
+          border: "1px solid #e5e7eb"
+        }}
+        title="Permanently deactivated — cannot be reactivated"
+      >
+        Locked
+      </span>
+    );
+  }
+
   const handleToggle = () => {
     startTransition(async () => {
       const res = await toggleTagStatus(tagId, userId);

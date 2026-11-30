@@ -1,14 +1,31 @@
 import { createAdminClient } from '@/lib/supabase/server';
 
+export const dynamic = 'force-dynamic';
+
 export default async function AdminDashboardOverview() {
   const supabase = createAdminClient();
 
-  // Basic stats logic for MVP implementation preview
-  const [{ count: userCount }, { count: tagCount }, { count: shipmentCount }] = await Promise.all([
+  // Basic stats logic + New Orders workload (same source & calculation as Merchandise Inventory)
+  const [{ count: userCount }, { count: tagCount }, { data: unfulfilledOrders }] = await Promise.all([
     supabase.from('profiles').select('*', { count: 'exact', head: true }),
     supabase.from('tags').select('*', { count: 'exact', head: true }).eq('status', 'active'),
-    supabase.from('shipments').select('*', { count: 'exact', head: true }).eq('status', 'awaiting_owner_payment')
+    supabase
+      .from('orders')
+      .select('items')
+      .eq('payment_status', 'paid')
+      .neq('fulfillment_status', 'shipped')
+      .neq('fulfillment_status', 'cancelled')
   ]);
+
+  let newOrdersTotalUnits = 0;
+  (unfulfilledOrders || []).forEach(order => {
+    (order.items || []).forEach(item => {
+      const unscanned = Math.max(0, (item.quantity || 0) - (item.scanned_quantity || 0));
+      if (unscanned > 0) {
+        newOrdersTotalUnits += unscanned;
+      }
+    });
+  });
 
   return (
     <div className="admin-page">
@@ -27,8 +44,8 @@ export default async function AdminDashboardOverview() {
           <p style={{ margin: '8px 0 0 0', fontSize: '32px', fontWeight: '800' }}>{tagCount || 0}</p>
         </div>
         <div className="admin-card" style={{ borderLeft: '4px solid #f59e0b' }}>
-          <h3 style={{ margin: 0, fontSize: '14px', color: '#6b7280' }}>Pending Shipments</h3>
-          <p style={{ margin: '8px 0 0 0', fontSize: '32px', fontWeight: '800' }}>{shipmentCount || 0}</p>
+          <h3 style={{ margin: 0, fontSize: '14px', color: '#6b7280' }}>New Orders</h3>
+          <p style={{ margin: '8px 0 0 0', fontSize: '32px', fontWeight: '800' }}>{newOrdersTotalUnits}</p>
         </div>
       </div>
 

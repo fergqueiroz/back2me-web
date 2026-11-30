@@ -32,7 +32,15 @@ export async function POST(request) {
       return NextResponse.json({ error: 'Invalid QR Code. Please check the code on your tag.' }, { status: 404 });
     }
 
-    const unactivatedStatuses = ['unregistered', 'generated', 'manufactured', 'in_stock', 'sold'];
+    // Permanently block reactivation or reassignment of deactivated tags
+    if (tag.status === 'deactivated') {
+      return NextResponse.json(
+        { error: 'This tag has been permanently deactivated and cannot be reactivated or reassigned.' },
+        { status: 400 }
+      );
+    }
+
+    const unactivatedStatuses = ['unregistered', 'generated', 'manufactured', 'in_stock', 'sold', 'shipped'];
     if (!unactivatedStatuses.includes(tag.status)) {
       return NextResponse.json({ error: 'This tag has already been activated.' }, { status: 400 });
     }
@@ -44,15 +52,16 @@ export async function POST(request) {
       .eq('id', user.id)
       .single();
 
-    const { count: activeCount } = await adminSupabase
+    // Slot count: all customer-owned Not Activated and Active tags, excluding Deactivated tags
+    const { count: slotsUsed } = await adminSupabase
       .from('tags')
       .select('id', { count: 'exact', head: true })
       .eq('user_id', user.id)
-      .eq('status', 'active');
+      .neq('status', 'deactivated');
 
-    if (profile && activeCount >= profile.tag_limit) {
+    if (profile && slotsUsed >= profile.tag_limit) {
       return NextResponse.json(
-        { error: `You have reached your limit of ${profile.tag_limit} active tags on your current plan.` },
+        { error: `You have reached your limit of ${profile.tag_limit} tag slots on your current plan.` },
         { status: 403 }
       );
     }

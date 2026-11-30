@@ -2,6 +2,7 @@
 
 import { createAdminClient, createClient } from '@/lib/supabase/server';
 import { revalidatePath } from 'next/cache';
+import { sendOrderShippedNotification } from '@/lib/email-service';
 
 /**
  * Validates if the current caller is authorized to perform admin actions.
@@ -98,6 +99,11 @@ export async function toggleTagStatus(tagId, currentUserId) {
     // Fetch the specific tag
     const { data: tag, error: fetchError } = await supabase.from('tags').select('*').eq('id', tagId).single();
     if (fetchError || !tag) throw new Error('Tag not found.');
+
+    // Safeguard 5: Permanently block reactivation for Deactivated tags, including for administrators
+    if (tag.status === 'deactivated') {
+      throw new Error('This tag has been permanently deactivated and cannot be reactivated or reassigned, even by administrators.');
+    }
 
     const isCurrentlyActive = tag.status === 'active';
     const newStatus = isCurrentlyActive ? 'inactive' : 'active';
@@ -359,7 +365,7 @@ export async function getQRGeneratorHistory(limit = 2000) {
 /**
  * Bulk updates status for multiple tags (e.g. marking selected/all as 'manufactured', 'in_stock', 'sold').
  */
-export async function updateTagStatusBulk(tagIds, newStatus) {
+export async function updateTagStatusBulk(tagIds, newStatus, confirmReturnToStock = false) {
   const supabase = createAdminClient();
 
   try {
@@ -371,6 +377,24 @@ export async function updateTagStatusBulk(tagIds, newStatus) {
 
     if (!Array.isArray(tagIds) || tagIds.length === 0) {
       throw new Error("No tags selected.");
+    }
+
+    if (newStatus === 'in_stock' && !confirmReturnToStock) {
+      const { data: affectedTags, error: checkErr } = await supabase
+        .from('tags')
+        .select('id, qr_code, status')
+        .in('id', tagIds)
+        .in('status', ['sold', 'shipped']);
+
+      if (checkErr) throw checkErr;
+
+      if (affectedTags && affectedTags.length > 0) {
+        return {
+          requiresConfirmation: true,
+          affectedTags,
+          message: 'This QR code has already been sold or shipped.'
+        };
+      }
     }
 
     const { data, error } = await supabase
@@ -430,7 +454,7 @@ export async function syncInventoryStockFromTags() {
         .select('id', { count: 'exact', head: true })
         .eq('type', sku.type)
         .eq('color', sku.color)
-        .in('status', ['sold', 'active']);
+        .in('status', ['sold', 'shipped', 'active', 'deactivated']);
 
       if (sku.size) {
         soldQuery = soldQuery.eq('size', sku.size);
@@ -453,7 +477,7 @@ export async function syncInventoryStockFromTags() {
 /**
  * Scans a single QR code or URL and updates its status (e.g. for fast scanner in_stock / sold checking).
  */
-export async function scanAndUpdateTagStatus(scannedText, targetStatus, skuId = null) {
+export async function scanAndUpdateTagStatus(scannedText, targetStatus, skuId = null, confirmReturnToStock = false) {
   const supabase = createAdminClient();
 
   try {
@@ -490,6 +514,14 @@ export async function scanAndUpdateTagStatus(scannedText, targetStatus, skuId = 
 
     if (targetStatus === 'sold' && tag.status === 'active') {
       throw new Error(`Código "${tag.qr_code}" já foi ativado pelo cliente. Bipe de despacho duplicado ignorado.`);
+    }
+
+    if (targetStatus === 'in_stock' && (tag.status === 'sold' || tag.status === 'shipped') && !confirmReturnToStock) {
+      return {
+        requiresConfirmation: true,
+        affectedTags: [{ id: tag.id, qr_code: tag.qr_code, status: tag.status }],
+        message: 'This QR code has already been sold or shipped.'
+      };
     }
 
     const previousStatus = tag.status;
@@ -663,6 +695,253 @@ export async function revertOrDeleteScannedTag(identifier, previousStatus) {
     return { success: true, tag: updatedTag, restoredStatus: targetStatus };
   } catch (err) {
     console.error('revertOrDeleteScannedTag error:', err);
+    return { error: err.message };
+  }
+}
+
+/**
+ * Scans a genuine physical tag QR code to allocate and fulfill an item in an order.
+ * - Validates tag is in_stock and unallocated
+ * - Matches tag against unscanned order items
+ * - Updates tag to 'sold' and associates order_id
+ * - Decrements inventory_skus stock_level, increments sold_level, and logs to ledger
+ * - Updates order scanned_quantity and fulfillment_status
+ */
+export async function scanProductForOrder(orderId, scannedCode) {
+  const supabase = createAdminClient();
+
+  try {
+    const adminProfile = await requireAdminAuth();
+    if (!orderId || !scannedCode) {
+      throw new Error("Order ID and scanned code are required.");
+    }
+
+    // 1. Fetch order
+    const { data: order, error: orderErr } = await supabase
+      .from('orders')
+      .select('*')
+      .eq('id', orderId)
+      .single();
+
+    if (orderErr || !order) {
+      throw new Error(`Order not found: ${orderErr?.message || orderId}`);
+    }
+
+    if (order.fulfillment_status === 'shipped') {
+      throw new Error("This order has already been marked as Shipped.");
+    }
+
+    // 2. Normalize and lookup physical tag
+    let identifier = scannedCode.trim();
+    if (identifier.includes('/scan/')) {
+      identifier = identifier.split('/scan/').pop().split('/')[0];
+    }
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(identifier);
+
+    const tagQuery = supabase.from('tags').select('*');
+    const { data: tag, error: tagErr } = isUuid
+      ? await tagQuery.eq('id', identifier).maybeSingle()
+      : await tagQuery.eq('qr_code', identifier.toUpperCase()).maybeSingle();
+
+    if (tagErr || !tag) {
+      throw new Error(`Tag "${identifier}" not found in database.`);
+    }
+
+    // Validate tag status
+    if (tag.status !== 'in_stock') {
+      throw new Error(`Tag "${tag.qr_code}" is currently "${tag.status}". Only "in_stock" items can be allocated to orders.`);
+    }
+
+    if (tag.order_id) {
+      throw new Error(`Tag "${tag.qr_code}" is already allocated to another order.`);
+    }
+
+    // 3. Match tag against order's items that still need to be scanned
+    const items = order.items || [];
+    let matchedItemIndex = -1;
+
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const required = item.quantity || 1;
+      const scanned = item.scanned_quantity || 0;
+
+      if (scanned < required) {
+        const typeMatch = (item.type || '').toLowerCase() === (tag.type || '').toLowerCase();
+        const colorMatch = !item.color || !tag.color || (item.color || '').toLowerCase() === (tag.color || '').toLowerCase();
+        const sizeMatch = !item.size || !tag.size || item.size === tag.size;
+
+        if (typeMatch && colorMatch && sizeMatch) {
+          matchedItemIndex = i;
+          break;
+        }
+      }
+    }
+
+    if (matchedItemIndex === -1) {
+      throw new Error(`No matching unscanned item for product "${tag.type} ${tag.color || ''}" in this order.`);
+    }
+
+    // 4. Update the tag: mark as 'sold', link order_id (concurrency protected: status must still be in_stock)
+    const { data: updatedTag, error: updateTagErr } = await supabase
+      .from('tags')
+      .update({
+        status: 'sold',
+        order_id: order.id,
+      })
+      .eq('id', tag.id)
+      .eq('status', 'in_stock')
+      .select('*')
+      .single();
+
+    if (updateTagErr) throw updateTagErr;
+
+    // 5. Update matching item in order
+    items[matchedItemIndex].scanned_quantity = (items[matchedItemIndex].scanned_quantity || 0) + 1;
+
+    const scannedTags = order.scanned_tags || [];
+    scannedTags.push({
+      tag_id: tag.id,
+      qr_code: tag.qr_code,
+      type: tag.type,
+      color: tag.color,
+      size: tag.size,
+      scanned_at: new Date().toISOString()
+    });
+
+    const totalRequired = items.reduce((sum, it) => sum + (it.quantity || 0), 0);
+    const totalScanned = items.reduce((sum, it) => sum + (it.scanned_quantity || 0), 0);
+    const newFulfillmentStatus = totalScanned >= totalRequired ? 'ready_to_ship' : 'partially_scanned';
+
+    const { data: updatedOrder, error: updateOrderErr } = await supabase
+      .from('orders')
+      .update({
+        items,
+        scanned_tags: scannedTags,
+        fulfillment_status: newFulfillmentStatus,
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', order.id)
+      .eq('updated_at', order.updated_at)
+      .select('*')
+      .single();
+
+    if (updateOrderErr) {
+      // Rollback tag status if a concurrent scan updated the order concurrently
+      await supabase.from('tags').update({ status: 'in_stock', order_id: null }).eq('id', tag.id);
+      throw new Error(`Order preparation was updated concurrently. Tag ${tag.qr_code} was not allocated. Please rescan.`);
+    }
+
+    // 6. Deduct physical stock from inventory_skus & log to ledger
+    let skuQuery = supabase.from('inventory_skus').select('*').eq('type', tag.type).eq('color', tag.color);
+    if (tag.size) skuQuery = skuQuery.eq('size', tag.size);
+    const { data: matchedSku } = await skuQuery.maybeSingle();
+
+    if (matchedSku) {
+      await supabase.from('inventory_ledger').insert({
+        sku_id: matchedSku.id,
+        admin_id: adminProfile.id,
+        action_type: 'sold_deduction',
+        qty_change: -1,
+        previous_stock: matchedSku.stock_level,
+        new_stock: Math.max(0, matchedSku.stock_level - 1),
+        notes: `Manual scan of tag ${tag.qr_code} for Order ${order.order_number}`
+      });
+    }
+
+    // 7. Sync inventory counters
+    await syncInventoryStockFromTags();
+
+    await logAudit(supabase, adminProfile.id, 'SCAN_PRODUCT_FOR_ORDER', 'orders', order.id, {
+      tag_qr: tag.qr_code,
+      order_number: order.order_number
+    });
+
+    revalidatePath('/admin/orders');
+    revalidatePath('/admin/inventory');
+
+    return { success: true, tag: updatedTag, order: updatedOrder };
+  } catch (err) {
+    console.error('scanProductForOrder error:', err);
+    return { error: err.message };
+  }
+}
+
+/**
+ * Marks an order as Shipped once all products have been manually scanned.
+ * - Validates all required items have been scanned
+ * - Records carrier and tracking number
+ * - Transitions associated tags to 'shipped'
+ * - Does NOT deduct inventory a second time
+ */
+export async function fulfillOrder(orderId, carrier, trackingNumber) {
+  const supabase = createAdminClient();
+
+  try {
+    const adminProfile = await requireAdminAuth();
+    if (!orderId) throw new Error("Order ID is required.");
+
+    const { data: order, error: orderErr } = await supabase
+      .from('orders')
+      .select('*')
+      .eq('id', orderId)
+      .single();
+
+    if (orderErr || !order) {
+      throw new Error(`Order not found: ${orderErr?.message || orderId}`);
+    }
+
+    const totalRequired = (order.items || []).reduce((sum, i) => sum + (i.quantity || 0), 0);
+    const totalScanned = (order.items || []).reduce((sum, i) => sum + (i.scanned_quantity || 0), 0);
+
+    if (totalScanned < totalRequired) {
+      throw new Error(`Cannot mark order as shipped: Only ${totalScanned} of ${totalRequired} items have been scanned.`);
+    }
+
+    const wasAlreadyShipped = order.fulfillment_status === 'shipped';
+
+    const shippedAt = new Date().toISOString();
+    const { data: updatedOrder, error: updateErr } = await supabase
+      .from('orders')
+      .update({
+        fulfillment_status: 'shipped',
+        carrier: carrier || 'Standard',
+        tracking_number: trackingNumber || null,
+        shipped_at: shippedAt,
+        updated_at: shippedAt
+      })
+      .eq('id', order.id)
+      .select('*')
+      .single();
+
+    if (updateErr) throw updateErr;
+
+    // Transition associated tags to 'shipped'
+    await supabase
+      .from('tags')
+      .update({ status: 'shipped' })
+      .eq('order_id', order.id)
+      .eq('status', 'sold');
+
+    await logAudit(supabase, adminProfile.id, 'CONFIRM_ORDER_SHIPMENT', 'orders', order.id, {
+      order_number: order.order_number,
+      carrier,
+      tracking_number: trackingNumber
+    });
+
+    // Non-blocking customer shipment email (skipped if order was already shipped)
+    if (!wasAlreadyShipped) {
+      await sendOrderShippedNotification(updatedOrder, {
+        supabase,
+        actorId: adminProfile.id,
+      });
+    }
+
+    revalidatePath('/admin/orders');
+    revalidatePath('/admin/inventory');
+
+    return { success: true, order: updatedOrder };
+  } catch (err) {
+    console.error('fulfillOrder error:', err);
     return { error: err.message };
   }
 }

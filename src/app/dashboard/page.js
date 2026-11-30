@@ -97,6 +97,42 @@ export default function DashboardPage() {
     <div className="dash-page">
       <h1 className="dash-page-title">Dashboard</h1>
 
+      {profile?.plan_status !== 'active' && (
+        <div style={{
+          background: 'linear-gradient(135deg, #fff7ed 0%, #ffedd5 100%)',
+          border: '1.5px solid #fdba74',
+          borderRadius: '16px',
+          padding: '24px 28px',
+          marginBottom: '28px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '20px',
+          flexWrap: 'wrap',
+          boxShadow: '0 4px 14px rgba(234, 88, 12, 0.08)'
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
+            <span style={{ fontSize: '2.2rem' }}>🛡️</span>
+            <div>
+              <h3 style={{ margin: '0 0 4px', color: '#9a3412', fontSize: '1.2rem', fontWeight: '800' }}>
+                Choose Your Protection Plan
+              </h3>
+              <p style={{ margin: 0, color: '#c2410c', fontSize: '0.9rem', lineHeight: 1.4, maxWidth: '600px' }}>
+                You do not have an active subscription yet. Select a plan to protect your items, receive physical QR hardware, and activate 24/7 recovery services.
+              </p>
+            </div>
+          </div>
+          <Link
+            href="/#pricing"
+            className="btn btn-orange"
+            id="dash-choose-plan-btn"
+            style={{ padding: '12px 28px', fontSize: '1rem', fontWeight: '700', whiteSpace: 'nowrap' }}
+          >
+            Choose Your Plan →
+          </Link>
+        </div>
+      )}
+
       {/* Stat Cards */}
       <div className="dash-stats-grid">
         <div className="dash-stat-card">
@@ -135,10 +171,17 @@ export default function DashboardPage() {
       <div className="dash-section">
         <h2 className="dash-section-title">Quick Actions</h2>
         <div className="dash-actions-grid">
-          <Link href="/dashboard/tags/activate" className="dash-action-card">
-            <span className="dash-action-icon">➕</span>
-            <span className="dash-action-label">Activate Tag</span>
-          </Link>
+          {profile?.plan_status !== 'active' ? (
+            <Link href="/#pricing" className="dash-action-card" style={{ border: '1.5px solid #fdba74', background: '#fffaf0' }}>
+              <span className="dash-action-icon">🛡️</span>
+              <span className="dash-action-label" style={{ color: 'var(--orange)', fontWeight: '700' }}>Choose Your Plan</span>
+            </Link>
+          ) : (
+            <Link href="/dashboard/tags/activate" className="dash-action-card">
+              <span className="dash-action-icon">➕</span>
+              <span className="dash-action-label">Activate Tag</span>
+            </Link>
+          )}
           <Link href="/dashboard/tags" className="dash-action-card">
             <span className="dash-action-icon">🏷️</span>
             <span className="dash-action-label">Manage Tags</span>
@@ -166,9 +209,15 @@ export default function DashboardPage() {
             <span className="dash-empty-icon">🏷️</span>
             <h3>No active tags yet</h3>
             <p>Activate your first QR tag to start protecting what matters most.</p>
-            <Link href="/dashboard/tags/activate" className="btn btn-orange">
-              Activate Your First Tag
-            </Link>
+            {profile?.plan_status !== 'active' ? (
+              <Link href="/#pricing" className="btn btn-orange">
+                Choose Your Plan
+              </Link>
+            ) : (
+              <Link href="/dashboard/tags/activate" className="btn btn-orange">
+                Activate Your First Tag
+              </Link>
+            )}
           </div>
         ) : (
           <div className="dash-tags-grid">

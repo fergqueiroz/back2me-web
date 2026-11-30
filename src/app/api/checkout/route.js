@@ -1,6 +1,5 @@
 import Stripe from "stripe";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
-import { generateCheckoutSessionToken, verifyCheckoutSessionToken } from "@/lib/checkout-session-token";
 import { REUSABLE_PRICES, TAX_CODES } from "@/lib/stripe-catalog";
 
 const secretKey = process.env.STRIPE_SECRET_KEY;
@@ -16,7 +15,6 @@ const FAILURE_WINDOW_MS = 60 * 60 * 1000; // 1 hour
 const FAILURE_ALERT_THRESHOLD = 3;
 
 async function sendAdminSMS(message) {
-  // Safe mock or twilio alert if configured
   if (process.env.ADMIN_PHONE_NUMBER && process.env.TWILIO_PHONE_NUMBER) {
     try {
       const twilio = (await import("twilio")).default;
@@ -43,16 +41,14 @@ export async function POST(request) {
       billingCycle = "monthly", 
       shippingInfo,
       checkoutAttemptId,
-      checkoutSessionToken,
-      existingSubscriptionId,
-      existingCustomerId
+      existingSubscriptionId
     } = body;
 
     const attemptId = checkoutAttemptId || ("att_" + Date.now() + "_" + Math.random().toString(36).slice(2, 8));
     attemptEmail = shippingInfo?.customerEmail || shippingInfo?.address?.email || null;
     const customerName = shippingInfo?.customerName || shippingInfo?.address?.name || null;
 
-    // ── 1. Validate required data ─────────────────────────────────
+    // ── 1. Validate required contact and address data ─────────────
     if (!attemptEmail || !customerName) {
       return Response.json(
         { error: "Customer name and email are required" },
@@ -60,60 +56,53 @@ export async function POST(request) {
       );
     }
 
-    const emailNormalized = attemptEmail.trim().toLowerCase();
+    // ── 2. Mandatory Authentication Enforcement ───────────────────
+    const supabase = await createClient();
+    let { data: { user: authenticatedUser } } = await supabase.auth.getUser();
 
-    // ── 2. Authenticate User or Verify Guest Session Token ───────
-    let authenticatedUser = null;
-    try {
-      const supabase = await createClient();
-      const { data: { user } } = await supabase.auth.getUser();
-      authenticatedUser = user;
-    } catch {
-      // Guest user or unauthenticated request
-    }
-
-    let isAuthorizedSession = false;
-    let validatedTokenPayload = null;
-
-    if (authenticatedUser) {
-      // Authenticated user: verify ownership against user identity
-      isAuthorizedSession = true;
-    } else if (existingSubscriptionId || existingCustomerId) {
-      // Guest attempting to modify an existing subscription: verify signed session token
-      if (!checkoutSessionToken) {
-        return Response.json(
-          { error: "Unauthorized: Missing checkout session token for existing subscription" },
-          { status: 403 }
-        );
-      }
-
-      try {
-        validatedTokenPayload = verifyCheckoutSessionToken(checkoutSessionToken);
-
-        // Verify token matches the requested customer and subscription
-        if (existingCustomerId && validatedTokenPayload.customerId !== existingCustomerId) {
-          return Response.json(
-            { error: "Unauthorized: Token customer mismatch" },
-            { status: 403 }
-          );
-        }
-        if (existingSubscriptionId && validatedTokenPayload.subscriptionId !== existingSubscriptionId) {
-          return Response.json(
-            { error: "Unauthorized: Token subscription mismatch" },
-            { status: 403 }
-          );
-        }
-
-        isAuthorizedSession = true;
-      } catch (tokenErr) {
-        return Response.json(
-          { error: `Unauthorized checkout token: ${tokenErr.message}` },
-          { status: 403 }
-        );
+    if (!authenticatedUser) {
+      const authHeader = request.headers.get("authorization");
+      if (authHeader && authHeader.startsWith("Bearer ")) {
+        const token = authHeader.substring(7);
+        const { data: { user: tokenUser } } = await supabase.auth.getUser(token);
+        authenticatedUser = tokenUser;
       }
     }
 
-    // ── 3. Plan & Reusable Catalog Pricing ────────────────────────
+    if (!authenticatedUser) {
+      return Response.json(
+        { error: "Authentication required. Please log in or create an account to complete checkout." },
+        { status: 401 }
+      );
+    }
+
+    const emailNormalized = authenticatedUser.email?.trim().toLowerCase() || attemptEmail.trim().toLowerCase();
+
+    // ── 3. Load Customer Profile from Supabase `profiles` ─────────
+    const adminSupabase = createAdminClient();
+    const { data: profile, error: profileErr } = await adminSupabase
+      .from("profiles")
+      .select("id, stripe_customer_id, plan, plan_status, subscription_id")
+      .eq("id", authenticatedUser.id)
+      .single();
+
+    if (profileErr) {
+      console.error("[Checkout] Error loading user profile:", profileErr.message);
+      return Response.json({ error: "Failed to load user profile" }, { status: 500 });
+    }
+
+    // Guard: Prevent accidental duplicate subscriptions for already-active subscribers
+    if (profile?.plan_status === "active" && profile?.subscription_id) {
+      return Response.json(
+        { 
+          error: "You already have an active subscription. Please manage your plan or order additional items via your dashboard.",
+          activeSubscriptionId: profile.subscription_id 
+        },
+        { status: 400 }
+      );
+    }
+
+    // ── 4. Plan & Reusable Catalog Pricing ────────────────────────
     const interval = billingCycle === "yearly" ? "year" : "month";
     const selectedPlanConfig = REUSABLE_PRICES[plan] || REUSABLE_PRICES.starter;
     const basePriceDef = selectedPlanConfig[interval];
@@ -132,22 +121,84 @@ export async function POST(request) {
       (sum, item) => sum + (Math.round(item.price * 100) * item.quantity), 0
     );
 
-    // Extra items beyond limit
+    // ── Server-Side Stock Validation (Quantity-Based Reservation) ──
+    if (hardwareItems.length > 0) {
+      try {
+        const { data: skus } = await adminSupabase.from('inventory_skus').select('*');
+        const { data: unfulfilledOrders } = await adminSupabase
+          .from('orders')
+          .select('items')
+          .neq('fulfillment_status', 'shipped')
+          .neq('fulfillment_status', 'cancelled');
+
+        const reservedMap = {};
+        (unfulfilledOrders || []).forEach(o => {
+          (o.items || []).forEach(it => {
+            const unscanned = Math.max(0, (it.quantity || 0) - (it.scanned_quantity || 0));
+            if (unscanned > 0) {
+              const k = `${(it.type || '').toLowerCase()}_${(it.color || '').toLowerCase()}${it.size ? `_${it.size}` : ''}`;
+              reservedMap[k] = (reservedMap[k] || 0) + unscanned;
+            }
+          });
+        });
+
+        for (const item of hardwareItems) {
+          const type = (item.type || 'wristband').toLowerCase();
+          const color = (item.color || 'orange').toLowerCase();
+          const size = item.size ? item.size.toLowerCase() : null;
+          const k = `${type}_${color}${size ? `_${size}` : ''}`;
+
+          const matchedSku = (skus || []).find(s =>
+            (s.type || '').toLowerCase() === type &&
+            (s.color || '').toLowerCase() === color &&
+            (!size || !s.size || (s.size || '').toLowerCase() === size)
+          );
+
+          if (matchedSku) {
+            const physicalStock = Math.max(0, matchedSku.stock_level || 0);
+            const reserved = reservedMap[k] || 0;
+            const available = Math.max(0, physicalStock - reserved);
+
+            if (item.quantity > available) {
+              return Response.json(
+                { error: `Insufficient inventory for ${item.name}. Only ${available} item(s) available online.` },
+                { status: 400 }
+              );
+            }
+          }
+        }
+      } catch (stockCheckErr) {
+        console.warn('[Checkout] Stock validation notice:', stockCheckErr.message);
+      }
+    }
+
+    // Extra items beyond plan limit
     const planLimit = selectedPlanConfig.limit || 3;
     const extraItemsCount = Math.max(0, totalItemsCount - planLimit);
     const extraPriceDef = REUSABLE_PRICES.extra_items[interval];
 
     const shippingAddress = {
-      line1: shippingInfo?.customerAddress?.line1 || shippingInfo?.address?.street || "",
-      city: shippingInfo?.customerAddress?.city || shippingInfo?.address?.city || "",
-      state: shippingInfo?.customerAddress?.state || shippingInfo?.address?.state || "",
-      postal_code: shippingInfo?.customerAddress?.postal_code || shippingInfo?.address?.zip || "",
-      country: shippingInfo?.customerAddress?.country || shippingInfo?.address?.country || "US",
+      line1: (shippingInfo?.customerAddress?.line1 || shippingInfo?.address?.line1 || shippingInfo?.address?.street || "").trim(),
+      line2: (shippingInfo?.customerAddress?.line2 || shippingInfo?.address?.line2 || "").trim(),
+      city: (shippingInfo?.customerAddress?.city || shippingInfo?.address?.city || "").trim(),
+      state: (shippingInfo?.customerAddress?.state || shippingInfo?.address?.state || "").trim(),
+      postal_code: (shippingInfo?.customerAddress?.postal_code || shippingInfo?.address?.postal_code || shippingInfo?.address?.zip || "").trim(),
+      country: (shippingInfo?.customerAddress?.country || shippingInfo?.address?.country || "US").trim(),
+    };
+
+    const stripeShippingAddress = {
+      line1: shippingAddress.line1,
+      ...(shippingAddress.line2 ? { line2: shippingAddress.line2 } : {}),
+      city: shippingAddress.city,
+      state: shippingAddress.state,
+      postal_code: shippingAddress.postal_code,
+      country: shippingAddress.country,
     };
 
     // Shipping calculation with authoritative free shipping rule enforcement
     const isDomesticUS = !shippingAddress.country || shippingAddress.country === "US";
     const isStandardMethod = !shippingInfo?.methodName || shippingInfo.methodName.toLowerCase().includes("standard");
+    const shippingMethod = (shippingInfo?.methodName || (isStandardMethod ? "Standard Economy" : "Priority Express")).trim();
     let shippingTotal = (shippingInfo?.price > 0)
       ? Math.round(Number(shippingInfo.price) * 100)
       : 0;
@@ -157,112 +208,111 @@ export async function POST(request) {
       shippingTotal = 0;
     }
 
-    // ── 4. Resolve or Create Stripe Customer ──────────────────────
-    let customerId = null;
+    const shippingAddressSnapshot = {
+      name: customerName.trim(),
+      line1: shippingAddress.line1,
+      line2: shippingAddress.line2,
+      city: shippingAddress.city,
+      state: shippingAddress.state,
+      postal_code: shippingAddress.postal_code,
+      country: shippingAddress.country,
+    };
 
-    if (authenticatedUser) {
-      // Lookup existing customer ID in Supabase
-      try {
-        const adminSupabase = createAdminClient();
-        const { data: profile } = await adminSupabase
-          .from("users")
-          .select("stripe_customer_id")
-          .eq("id", authenticatedUser.id)
-          .single();
+    const profileShippingStreet = [shippingAddress.line1, shippingAddress.line2].filter(Boolean).join(", ");
 
-        if (profile?.stripe_customer_id) {
-          customerId = profile.stripe_customer_id;
-        }
-      } catch {
-        // Fallback to searching or creating
-      }
-    } else if (isAuthorizedSession && (existingCustomerId || validatedTokenPayload?.customerId)) {
-      customerId = existingCustomerId || validatedTokenPayload.customerId;
-    }
+    // ── 5. Resolve or Create Stripe Customer Linked to Profile ─────
+    let customerId = profile?.stripe_customer_id || null;
 
     if (!customerId) {
-      // Find or create customer in Stripe Sandbox
-      const existingCustomers = await stripe.customers.list({
+      // Create dedicated customer in Stripe Sandbox linked to user
+      const newCustomer = await stripe.customers.create({
         email: emailNormalized,
-        limit: 1,
+        name: customerName,
+        address: stripeShippingAddress,
+        shipping: {
+          name: customerName,
+          address: stripeShippingAddress,
+        },
+        metadata: {
+          source: "back2me-checkout",
+          plan,
+          billingCycle,
+          userId: authenticatedUser.id,
+        },
+      }, {
+        idempotencyKey: `idemp_cus_${attemptId}`,
+      });
+      customerId = newCustomer.id;
+
+      // Update profiles with new stripe_customer_id
+      const { error: profileUpdateErr } = await adminSupabase
+        .from("profiles")
+        .update({
+          stripe_customer_id: customerId,
+          shipping_name: customerName.trim(),
+          shipping_street: profileShippingStreet,
+          shipping_city: shippingAddress.city,
+          shipping_state: shippingAddress.state,
+          shipping_zip: shippingAddress.postal_code,
+          shipping_country: shippingAddress.country,
+          updated_at: new Date().toISOString()
+        })
+        .eq("id", authenticatedUser.id);
+
+      if (profileUpdateErr) {
+        console.error("[Checkout] Error updating profile with customer ID:", profileUpdateErr.message);
+        return Response.json({ error: "Failed to update customer profile" }, { status: 500 });
+      }
+    } else {
+      // Keep customer shipping/address up-to-date for accurate Stripe Tax
+      await stripe.customers.update(customerId, {
+        name: customerName,
+        address: stripeShippingAddress,
+        shipping: {
+          name: customerName,
+          address: stripeShippingAddress,
+        },
       });
 
-      if (existingCustomers.data.length > 0 && !authenticatedUser) {
-        // For guest, use existing or create dedicated
-        customerId = existingCustomers.data[0].id;
-      } else {
-        const newCustomer = await stripe.customers.create({
-          email: emailNormalized,
-          name: customerName,
-          address: shippingAddress,
-          shipping: {
-            name: customerName,
-            address: shippingAddress,
-          },
-          metadata: {
-            source: "back2me-checkout",
-            plan,
-            billingCycle,
-            userId: authenticatedUser?.id || "guest",
-          },
-        }, {
-          idempotencyKey: `idemp_cus_${attemptId}`,
-        });
-        customerId = newCustomer.id;
-
-        if (authenticatedUser) {
-          try {
-            const adminSupabase = createAdminClient();
-            await adminSupabase
-              .from("users")
-              .update({ stripe_customer_id: customerId })
-              .eq("id", authenticatedUser.id);
-          } catch {
-            // Non-critical profile sync failure
-          }
-        }
-      }
+      // Keep profile's default shipping address synced with latest submitted address
+      await adminSupabase
+        .from("profiles")
+        .update({
+          shipping_name: customerName.trim(),
+          shipping_street: profileShippingStreet,
+          shipping_city: shippingAddress.city,
+          shipping_state: shippingAddress.state,
+          shipping_zip: shippingAddress.postal_code,
+          shipping_country: shippingAddress.country,
+          updated_at: new Date().toISOString()
+        })
+        .eq("id", authenticatedUser.id);
     }
 
-    // Always keep customer shipping/address up-to-date for accurate Stripe Tax
-    await stripe.customers.update(customerId, {
-      name: customerName,
-      address: shippingAddress,
-      shipping: {
-        name: customerName,
-        address: shippingAddress,
-      },
-    });
-
-    // ── 5. Protect Paid Invoices and Handle Existing Subscriptions ─
-    if (existingSubscriptionId && isAuthorizedSession) {
+    // ── 6. Protect Paid Invoices and Clean Up Unpaid Drafts ─────────
+    if (existingSubscriptionId) {
       try {
         const existingSub = await stripe.subscriptions.retrieve(existingSubscriptionId, {
           expand: ["latest_invoice"],
         });
 
-        // SAFEGUARD: Never cancel or mutate paid invoices or active subscriptions
-        if (existingSub.status === "active" || existingSub.latest_invoice?.status === "paid") {
-          return Response.json(
-            { error: "Subscription is already active or paid. No modifications permitted." },
-            { status: 400 }
-          );
-        }
-
         // Verify customer ownership
-        if (existingSub.customer !== customerId) {
-          return Response.json(
-            { error: "Unauthorized: Subscription belongs to another customer." },
-            { status: 403 }
-          );
+        if (existingSub.customer === customerId) {
+          // SAFEGUARD: Never cancel or mutate paid invoices or active subscriptions
+          if (existingSub.status === "active" || existingSub.latest_invoice?.status === "paid") {
+            return Response.json(
+              { error: "Subscription is already active or paid. No modifications permitted." },
+              { status: 400 }
+            );
+          }
+
+          // Cancel previous unpaid incomplete draft to prevent lingering invoices
+          if (existingSub.status === "incomplete") {
+            await stripe.subscriptions.cancel(existingSubscriptionId);
+          }
         }
 
-        // Cancel previous unpaid incomplete draft to prevent lingering invoices
-        if (existingSub.status === "incomplete") {
-          await stripe.subscriptions.cancel(existingSubscriptionId);
-        }
-
-        // Clean up any pending invoice items on this customer to prevent orphaned lines
+        // Clean up pending invoice items to prevent orphaned lines
         try {
           const pendingItems = await stripe.invoiceItems.list({ customer: customerId, pending: true });
           for (const pItem of pendingItems.data) {
@@ -272,12 +322,11 @@ export async function POST(request) {
           // Non-critical pending cleanup
         }
       } catch (fetchErr) {
-        // If not found in Stripe, proceed with clean creation
+        // Proceed with clean creation if not found
       }
     }
 
-    // ── 6. Add One-Time Invoice Items (Hardware + Outbound Shipping)
-    // Combined First-Invoice Architecture with Stripe Tax Classifications
+    // ── 7. Add One-Time Invoice Items (Hardware + Outbound Shipping) ─
     let itemIdx = 0;
     for (const item of hardwareItems) {
       itemIdx++;
@@ -306,7 +355,7 @@ export async function POST(request) {
       });
     }
 
-    // ── 7. Build Subscription Items using Reusable Catalog ───────
+    // ── 8. Build Subscription Items using Reusable Catalog ─────────
     const subscriptionItems = [
       {
         price: basePriceDef.priceId,
@@ -321,7 +370,7 @@ export async function POST(request) {
       });
     }
 
-    // ── 8. Create Subscription with Automatic Tax Enabled ────────
+    // ── 9. Create Subscription with Automatic Tax Enabled ──────────
     const subscription = await stripe.subscriptions.create({
       customer: customerId,
       items: subscriptionItems,
@@ -341,9 +390,14 @@ export async function POST(request) {
         billingCycle,
         hardwareTotal: hardwareTotal.toString(),
         shippingTotal: shippingTotal.toString(),
+        shippingMethod,
+        shippingAddressJson: JSON.stringify(shippingAddressSnapshot),
         itemsCount: totalItemsCount.toString(),
+        extraSlots: extraItemsCount.toString(),
         extraItems: extraItemsCount.toString(),
+        itemsJson: JSON.stringify(hardwareItems),
         attemptId,
+        userId: authenticatedUser.id,
       },
     }, {
       idempotencyKey: `idemp_sub_${attemptId}`,
@@ -356,16 +410,7 @@ export async function POST(request) {
       throw new Error("Stripe payment setup failed: missing client_secret on confirmation_secret.");
     }
 
-    // Generate server-issued signed checkout session token for subsequent guest calls
-    const sessionToken = generateCheckoutSessionToken({
-      customerId,
-      subscriptionId: subscription.id,
-      attemptId,
-      email: emailNormalized,
-      ttlSeconds: 900, // 15-minute validity window
-    });
-
-    // ── 9. Return Exact Stripe Tax & Invoice Amount Due ───────────
+    // ── 10. Return Exact Stripe Tax & Invoice Amount Due ───────────
     const calculatedTax = (invoice.total_taxes && invoice.total_taxes.length > 0)
       ? invoice.total_taxes.reduce((acc, t) => acc + (t.amount || 0), 0)
       : (invoice.total_tax_amounts && invoice.total_tax_amounts.length > 0)
@@ -380,7 +425,6 @@ export async function POST(request) {
       clientSecret,
       subscriptionId: subscription.id,
       customerId,
-      checkoutSessionToken: sessionToken,
       amountDue: invoice.amount_due ?? invoice.total,
       tax: calculatedTax,
       taxBreakdown,
@@ -388,7 +432,6 @@ export async function POST(request) {
     });
 
   } catch (err) {
-    // Sanitize log: do not log payment secrets or tokens
     console.error("Stripe checkout error:", err.message);
 
     if (attemptEmail) {

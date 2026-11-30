@@ -128,11 +128,11 @@ export default async function AdminUserDetailPage({ params }) {
                           fontSize: '11px', 
                           padding: '2px 6px', 
                           borderRadius: '4px',
-                          background: tag.status === 'active' ? '#d1fae5' : '#f3f4f6',
-                          color: tag.status === 'active' ? '#065f46' : '#4b5563',
+                          background: tag.status === 'active' ? '#d1fae5' : tag.status === 'deactivated' ? '#fee2e2' : '#fef3c7',
+                          color: tag.status === 'active' ? '#065f46' : tag.status === 'deactivated' ? '#991b1b' : '#92400e',
                           fontWeight: '600'
                         }}>
-                          {tag.status?.toUpperCase()}
+                          {tag.status === 'active' ? 'ACTIVE' : tag.status === 'deactivated' ? 'DEACTIVATED' : 'NOT ACTIVATED'}
                         </span>
                       </td>
                       <td style={{ fontSize: '13px', color: '#4b5563' }}>

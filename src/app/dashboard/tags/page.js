@@ -59,7 +59,8 @@ export default function TagsPage() {
     }
   };
 
-  const activeCount = tags.filter(t => t.status === 'active').length;
+  // Slot allocation: Not Activated (1), Active (1), Deactivated (0)
+  const slotsUsed = tags.filter(t => t.status !== 'deactivated').length;
   const tagLimit = profile?.tag_limit || 3;
 
   if (loading) {
@@ -98,14 +99,25 @@ export default function TagsPage() {
         <div>
           <h1 className="dash-page-title" style={{ marginBottom: '8px' }}>My Tags</h1>
           <p style={{ color: '#888', margin: 0, fontSize: '0.9rem' }}>
-            {activeCount} of {tagLimit} slots used ({profile?.plan || 'starter'} plan)
+            {slotsUsed} of {tagLimit} tags activated
           </p>
         </div>
-        {activeCount < tagLimit && (
-          <Link href="/dashboard/tags/activate" className="btn btn-orange">
-            + Activate New Tag
-          </Link>
-        )}
+        <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+          {profile?.plan_status === 'active' ? (
+            <Link href="/dashboard/order" className="btn btn-outline" style={{ fontSize: '0.88rem', padding: '10px 16px' }}>
+              🛒 Order Hardware
+            </Link>
+          ) : (
+            <Link href="/#pricing" className="btn btn-orange" style={{ fontSize: '0.88rem', padding: '10px 16px' }}>
+              🛡️ Choose Your Plan
+            </Link>
+          )}
+          {slotsUsed < tagLimit && (
+            <Link href="/dashboard/tags/activate" className="btn btn-orange" style={{ fontSize: '0.88rem', padding: '10px 16px' }}>
+              + Activate New Tag
+            </Link>
+          )}
+        </div>
       </div>
 
       {tags.length === 0 ? (
@@ -129,8 +141,8 @@ export default function TagsPage() {
                     style={{ width: '100%', height: '100%', objectFit: 'cover' }} 
                   />
                 </div>
-                <div className={`dash-stat-status ${tag.status === 'active' ? 'active' : 'warning'}`} style={{ position: 'relative', top: 0, right: 0 }}>
-                  {tag.status === 'active' ? 'Active' : 'Inactive'}
+                <div className={`dash-stat-status ${tag.status === 'active' ? 'active' : tag.status === 'deactivated' ? 'danger' : 'warning'}`} style={{ position: 'relative', top: 0, right: 0 }}>
+                  {tag.status === 'active' ? 'Active' : tag.status === 'deactivated' ? 'Deactivated' : 'Not Activated'}
                 </div>
               </div>
               
@@ -150,7 +162,7 @@ export default function TagsPage() {
             </Link>
           ))}
           
-          {activeCount < tagLimit && (
+          {slotsUsed < tagLimit && (
             <Link href="/dashboard/tags/activate" className="dash-tag-card dash-tag-add" style={{ minHeight: '220px' }}>
               <span className="dash-tag-add-icon">+</span>
               <span className="dash-tag-add-label">Activate Tag</span>

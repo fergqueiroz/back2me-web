@@ -1,6 +1,9 @@
 import { createAdminClient } from '@/lib/supabase/server';
 import { InventoryManagerGrid } from './AdminInventoryClient';
 import { syncInventoryStockFromTags } from '../actions';
+import Link from 'next/link';
+
+export const dynamic = 'force-dynamic';
 
 export default async function AdminInventoryPage() {
   const supabase = createAdminClient();
@@ -34,29 +37,172 @@ export default async function AdminInventoryPage() {
 
   if (skuErr) return <div>Error loading inventory: {skuErr.message}</div>;
 
-  const totalInStock = skus?.reduce((sum, s) => sum + (s.stock_level || 0), 0) || 0;
-  const totalSold = skus?.reduce((sum, s) => sum + (s.sold_level || 0), 0) || 0;
+  // 3. Approved Indicators Counting Logic
+  const [
+    { count: generatedCount },
+    { count: manufacturedCount },
+    { count: inStockCount },
+    { count: soldOnlyCount },
+    { count: shippedCount },
+    { count: activeCount }
+  ] = await Promise.all([
+    supabase.from('tags').select('id', { count: 'exact', head: true }).in('status', ['generated', 'unregistered']),
+    supabase.from('tags').select('id', { count: 'exact', head: true }).eq('status', 'manufactured'),
+    supabase.from('tags').select('id', { count: 'exact', head: true }).eq('status', 'in_stock'),
+    supabase.from('tags').select('id', { count: 'exact', head: true }).eq('status', 'sold'),
+    supabase.from('tags').select('id', { count: 'exact', head: true }).in('status', ['shipped', 'active', 'deactivated']),
+    supabase.from('tags').select('id', { count: 'exact', head: true }).eq('status', 'active')
+  ]);
+
+  // Cumulative Sold = Awaiting Shipment ('sold') + Shipped ('shipped' or 'active')
+  const awaitingShipment = soldOnlyCount || 0;
+  const cumulativeShipped = shippedCount || 0;
+  const cumulativeSold = awaitingShipment + cumulativeShipped;
+
+  // 4. New Orders Workload (sum of remaining unscanned units across all unfulfilled orders)
+  let newOrdersTotalUnits = 0;
+  const newOrdersBySku = {};
+  try {
+    const { data: unfulfilledOrders } = await supabase
+      .from('orders')
+      .select('items')
+      .neq('fulfillment_status', 'shipped')
+      .neq('fulfillment_status', 'cancelled');
+
+    (unfulfilledOrders || []).forEach(o => {
+      (o.items || []).forEach(item => {
+        const unscanned = Math.max(0, (item.quantity || 0) - (item.scanned_quantity || 0));
+        if (unscanned > 0) {
+          newOrdersTotalUnits += unscanned;
+          const label = `${item.name}${item.size ? ` (${item.size})` : ''}`;
+          newOrdersBySku[label] = (newOrdersBySku[label] || 0) + unscanned;
+        }
+      });
+    });
+  } catch (ordersErr) {
+    // If orders table not yet created, defaults to 0 safely
+  }
 
   return (
     <div className="admin-page">
       <header className="admin-page-header">
         <div>
-          <h2>📦 Merchandise Inventory</h2>
-          <p>Track your physical printed tags (SKUs) ready for fulfillment.</p>
+          <h1 className="admin-page-title">🧮 Merchandise Inventory & Scanner</h1>
+          <p className="admin-page-subtitle">
+            Track physical printed tags (SKUs), monitor real-time fulfillment workload, and audit stock movements.
+          </p>
+        </div>
+        <div style={{ display: 'flex', gap: '10px' }}>
+          <Link href="/admin/orders" className="btn" style={{ backgroundColor: '#ea580c', color: '#fff', fontSize: '13px', fontWeight: '600' }}>
+            🛍️ Orders ({newOrdersTotalUnits} pending)
+          </Link>
         </div>
       </header>
 
-      <div className="admin-stats-grid" style={{ marginBottom: '24px' }}>
+      {/* Approved Main Indicators + Subdivision */}
+      <div className="admin-stats-grid" style={{ 
+        display: 'grid', 
+        gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', 
+        gap: '12px', 
+        marginBottom: '24px' 
+      }}>
+        {/* 1. Generated */}
         <div className="admin-stat-card">
-          <div className="stat-label">Total Ready-to-Ship Items</div>
-          <div className="stat-value">{totalInStock} unit(s)</div>
+          <div className="stat-label">Generated</div>
+          <div className="stat-value">{generatedCount || 0}</div>
+          <div style={{ fontSize: '11px', color: '#64748b', marginTop: '4px' }}>Unregistered QR codes</div>
         </div>
+
+        {/* 2. Manufactured */}
         <div className="admin-stat-card">
-          <div className="stat-label">Total Items Sold (All Time)</div>
-          <div className="stat-value">{totalSold} unit(s)</div>
+          <div className="stat-label">Manufactured</div>
+          <div className="stat-value">{manufacturedCount || 0}</div>
+          <div style={{ fontSize: '11px', color: '#64748b', marginTop: '4px' }}>Factory produced</div>
+        </div>
+
+        {/* 3. In Stock */}
+        <div className="admin-stat-card">
+          <div className="stat-label">In Stock</div>
+          <div className="stat-value" style={{ color: '#0284c7' }}>{inStockCount || 0}</div>
+          <div style={{ fontSize: '11px', color: '#64748b', marginTop: '4px' }}>Available on shelf</div>
+        </div>
+
+        {/* 4. New Orders */}
+        <div className="admin-stat-card" style={{ 
+          borderLeft: newOrdersTotalUnits > 0 ? '4px solid #ea580c' : '1px solid #e2e8f0',
+          backgroundColor: newOrdersTotalUnits > 0 ? '#fff7ed' : '#fff' 
+        }}>
+          <div className="stat-label" style={{ color: newOrdersTotalUnits > 0 ? '#c2410c' : '#64748b', fontWeight: '700' }}>
+            New Orders
+          </div>
+          <div className="stat-value" style={{ color: newOrdersTotalUnits > 0 ? '#ea580c' : '#0f172a' }}>
+            {newOrdersTotalUnits}
+          </div>
+          <div style={{ fontSize: '11px', color: newOrdersTotalUnits > 0 ? '#9a3412' : '#64748b', marginTop: '4px', fontWeight: newOrdersTotalUnits > 0 ? '600' : 'normal' }}>
+            {newOrdersTotalUnits > 0 ? `${newOrdersTotalUnits} unit(s) to prepare` : 'Preparation clean'}
+          </div>
+        </div>
+
+        {/* 5. Sold (with Awaiting Shipment subdivision) */}
+        <div className="admin-stat-card">
+          <div className="stat-label">Sold</div>
+          <div className="stat-value" style={{ color: '#059669' }}>{cumulativeSold}</div>
+          <div style={{ 
+            fontSize: '11px', 
+            marginTop: '6px', 
+            padding: '3px 6px', 
+            backgroundColor: awaitingShipment > 0 ? '#fef3c7' : '#f1f5f9', 
+            color: awaitingShipment > 0 ? '#92400e' : '#475569', 
+            borderRadius: '4px',
+            fontWeight: '600',
+            display: 'inline-block'
+          }}>
+            ↳ Awaiting Shipment: {awaitingShipment}
+          </div>
+        </div>
+
+        {/* 6. Shipped (Separate main indicator!) */}
+        <div className="admin-stat-card">
+          <div className="stat-label">Shipped</div>
+          <div className="stat-value" style={{ color: '#2563eb' }}>{cumulativeShipped}</div>
+          <div style={{ fontSize: '11px', color: '#64748b', marginTop: '4px' }}>Dispatched orders</div>
+        </div>
+
+        {/* 7. Active */}
+        <div className="admin-stat-card">
+          <div className="stat-label">Active</div>
+          <div className="stat-value" style={{ color: '#16a34a' }}>{activeCount || 0}</div>
+          <div style={{ fontSize: '11px', color: '#64748b', marginTop: '4px' }}>Customer activated</div>
         </div>
       </div>
 
+      {/* New Orders SKU Breakdown (Shown when New Orders > 0) */}
+      {newOrdersTotalUnits > 0 && (
+        <div className="admin-card" style={{ backgroundColor: '#fff7ed', border: '1px solid #fed7aa', marginBottom: '24px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div>
+              <h3 style={{ margin: '0 0 4px', fontSize: '14px', color: '#9a3412', fontWeight: '700' }}>
+                ⚡ Daily Preparation Workload: {newOrdersTotalUnits} Units to Pick & Scan
+              </h3>
+              <p style={{ margin: 0, fontSize: '12px', color: '#7c2d12' }}>
+                The following product quantities have been paid by customers and require warehouse picking:
+              </p>
+            </div>
+            <Link href="/admin/orders" className="btn" style={{ backgroundColor: '#ea580c', color: '#fff', fontSize: '12px', padding: '6px 14px' }}>
+              Open Orders Preparation →
+            </Link>
+          </div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '12px' }}>
+            {Object.entries(newOrdersBySku).map(([skuLabel, qty]) => (
+              <div key={skuLabel} style={{ backgroundColor: '#fff', padding: '6px 12px', borderRadius: '6px', border: '1px solid #fdba74', fontSize: '12px' }}>
+                <strong>{qty}x</strong> {skuLabel}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Main Grid: Left = SKUs, Right = Ledger Log */}
       <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '24px', alignItems: 'start' }}>
         
         {/* Left Side: SKU interactive grid */}

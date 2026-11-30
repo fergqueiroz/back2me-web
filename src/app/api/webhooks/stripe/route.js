@@ -1,7 +1,13 @@
+import { TIERS } from '@/lib/subscription-recommendation';
+import { REUSABLE_PRICES } from '@/lib/stripe-catalog';
 import Stripe from 'stripe';
 import { createAdminClient } from '@/lib/supabase/server';
 import EasyPostClient from '@easypost/api';
 import { sendAdminSMS } from '@/lib/alerts';
+import { fulfillExistingSubscriberOrder, waitForFulfillmentLock } from '@/lib/existing-subscriber-fulfillment';
+import { resolveAuthoritativeCapacityWithStripeLookup } from '@/lib/subscription-capacity';
+import { sendNewOrderNotifications } from '@/lib/email-service';
+import { resolveReconciledHardwareItems } from '@/lib/order-items';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 const easypost = new EasyPostClient(process.env.EASYPOST_API_KEY);
@@ -94,6 +100,10 @@ export async function POST(request) {
 
       // ━━━ PAYMENT METHOD ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
+      case 'payment_intent.succeeded':
+        await handlePaymentIntentSucceeded(event.data.object);
+        break;
+
       case 'payment_method.attached':
         logEvent('Payment method attached', event.data.object);
         break;
@@ -108,15 +118,46 @@ export async function POST(request) {
 
   } catch (err) {
     console.error(`[Webhook] Error processing ${event.type}:`, err);
-    // Return 200 anyway — Stripe will retry on 500, and we don't want
-    // retries for application errors (only for transient failures)
-    return Response.json({ received: true, error: err.message });
+    // Return 500 on server/DB errors so Stripe safely retries delivery
+    return Response.json({ error: err.message }, { status: 500 });
   }
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 // EVENT HANDLERS
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+
+// ── PaymentIntent Succeeded (e.g. Existing Subscriber Hardware Purchase) ─
+async function handlePaymentIntentSucceeded(paymentIntent) {
+  if (paymentIntent.metadata?.orderType === 'existing_subscriber_additional_hardware') {
+    logEvent('💳 Existing Subscriber Hardware Payment Succeeded', {
+      paymentIntentId: paymentIntent.id,
+      customerId: paymentIntent.customer,
+      amount: paymentIntent.amount,
+      targetTier: paymentIntent.metadata?.targetTier,
+    });
+    let result = await fulfillExistingSubscriberOrder(paymentIntent);
+
+    if (result?.status === 'processing') {
+      const waited = await waitForFulfillmentLock(paymentIntent.id, {
+        maxWaitMs: 3200,
+        pollIntervalMs: 400,
+      });
+      if (waited.state === 'completed') {
+        return;
+      }
+      if (waited.state === 'failed' || waited.state === 'expired') {
+        result = await fulfillExistingSubscriberOrder(paymentIntent);
+      }
+      if (result?.status === 'processing') {
+        throw new Error(
+          `Fulfillment for PaymentIntent ${paymentIntent.id} is still in progress by another worker; retryable`
+        );
+      }
+    }
+  }
+}
 
 // ── Subscription Created ─────────────────────────────────────────
 async function handleSubscriptionCreated(subscription) {
@@ -131,12 +172,9 @@ async function handleSubscriptionCreated(subscription) {
     itemsCount: metadata?.itemsCount,
   });
 
-  // TODO: When database is added:
-  // 1. Create/update user record with customerId
-  // 2. Create order record with subscription details
-  // 3. Set initial tag limits based on plan
-  // 4. Trigger fulfillment (ship hardware)
-  // 5. Send welcome email
+  // Initial subscriptions are created with status 'incomplete' until paid.
+  // We do NOT activate incomplete subscriptions here per business safeguards.
+  // Profile activation happens in handlePaymentSucceeded upon confirmed payment.
 }
 
 // ── Subscription Updated (plan change, status change) ────────────
@@ -155,19 +193,92 @@ async function handleSubscriptionUpdated(subscription) {
     plan: metadata?.plan,
   });
 
-  // TODO: When database is added:
-  // 1. Update subscription status in DB
-  // 2. If plan changed → update tag limits
-  // 3. If cancel_at_period_end → mark for future cancellation
-  // 4. If status went from 'incomplete' to 'active' → activate service
-  // 5. Send plan change confirmation email
+  const customerId = typeof customer === 'string' ? customer : customer?.id;
+  const adminClient = createAdminClient();
+  const userId = metadata?.userId;
 
-  if (status === 'active' && !cancel_at_period_end) {
-    console.log(`[Webhook] ✅ Subscription ${id} is active`);
+  let profile = null;
+  if (userId) {
+    const { data: pById, error: errById } = await adminClient
+      .from('profiles')
+      .select('id, plan, plan_status, subscription_id, tag_limit')
+      .eq('id', userId)
+      .maybeSingle();
+    if (errById) {
+      console.error('[Webhook] DB error finding profile by userId on subscription.updated:', errById);
+      throw new Error(`DB error finding profile: ${errById.message}`);
+    }
+    profile = pById;
   }
 
-  if (cancel_at_period_end) {
-    console.log(`[Webhook] ⚠️ Subscription ${id} will cancel at period end`);
+  if (!profile && customerId) {
+    const { data: pByCust, error: errByCust } = await adminClient
+      .from('profiles')
+      .select('id, plan, plan_status, subscription_id, tag_limit')
+      .eq('stripe_customer_id', customerId)
+      .maybeSingle();
+    if (errByCust) {
+      console.error('[Webhook] DB error finding profile by customer on subscription.updated:', errByCust);
+      throw new Error(`DB error finding profile: ${errByCust.message}`);
+    }
+    profile = pByCust;
+  }
+
+  if (!profile) {
+    const { data: pBySub, error: errBySub } = await adminClient
+      .from('profiles')
+      .select('id, plan, plan_status, subscription_id, tag_limit')
+      .eq('subscription_id', id)
+      .maybeSingle();
+    if (errBySub) {
+      console.error('[Webhook] DB error finding profile by subId on subscription.updated:', errBySub);
+      throw new Error(`DB error finding profile: ${errBySub.message}`);
+    }
+    profile = pBySub;
+  }
+
+  if (profile) {
+    const updates = {
+      subscription_id: id,
+      stripe_customer_id: customerId,
+      updated_at: new Date().toISOString(),
+    };
+
+    if (status === 'active') {
+      updates.plan_status = 'active';
+      // Authoritative capacity strictly from actual Stripe subscription line items
+      // (retrieving live subscription from Stripe if payload items are incomplete).
+      // Never overwrite customer capacity using potentially stale metadata.
+      const { capacity } = await resolveAuthoritativeCapacityWithStripeLookup(subscription, stripe);
+      if (capacity.resolved) {
+        updates.plan = capacity.plan;
+        updates.tag_limit = capacity.totalCapacity;
+      } else {
+        console.warn(
+          `[Webhook] ⚠️ Could not resolve authoritative Stripe items on subscription.updated for ${id} (${capacity.reason}); preserving existing profile capacity (${profile.tag_limit}).`
+        );
+      }
+    } else if (status === 'past_due') {
+      updates.plan_status = 'past_due';
+    } else if (status === 'canceled' || status === 'unpaid') {
+      updates.plan_status = 'cancelled';
+    } else if (status === 'incomplete' || status === 'incomplete_expired') {
+      if (profile.plan_status !== 'active') {
+        updates.plan_status = 'incomplete';
+      }
+    }
+
+    const { error: updateErr } = await adminClient
+      .from('profiles')
+      .update(updates)
+      .eq('id', profile.id);
+
+    if (updateErr) {
+      console.error(`[Webhook] ❌ DB update failed on subscription.updated for ${profile.id}:`, updateErr);
+      throw new Error(`Database error on subscription.updated: ${updateErr.message}`);
+    }
+
+    console.log(`[Webhook] Profile ${profile.id} updated with subscription status '${updates.plan_status || status}'`);
   }
 }
 
@@ -182,12 +293,66 @@ async function handleSubscriptionDeleted(subscription) {
     plan: metadata?.plan,
   });
 
-  // TODO: When database is added:
-  // 1. Mark subscription as cancelled in DB
-  // 2. Deactivate all smart tags for this customer
-  // 3. Revoke access to protected features
-  // 4. Send cancellation confirmation + winback email
-  // 5. Log churn event for analytics
+  const customerId = typeof customer === 'string' ? customer : customer?.id;
+  const adminClient = createAdminClient();
+  const userId = metadata?.userId;
+
+  let profile = null;
+  if (userId) {
+    const { data: pById, error: errById } = await adminClient
+      .from('profiles')
+      .select('id, plan_status')
+      .eq('id', userId)
+      .maybeSingle();
+    if (errById) {
+      console.error('[Webhook] DB error finding profile by userId on subscription.deleted:', errById);
+      throw new Error(`DB error finding profile: ${errById.message}`);
+    }
+    profile = pById;
+  }
+
+  if (!profile && customerId) {
+    const { data: pByCust, error: errByCust } = await adminClient
+      .from('profiles')
+      .select('id, plan_status')
+      .eq('stripe_customer_id', customerId)
+      .maybeSingle();
+    if (errByCust) {
+      console.error('[Webhook] DB error finding profile by customer on subscription.deleted:', errByCust);
+      throw new Error(`DB error finding profile: ${errByCust.message}`);
+    }
+    profile = pByCust;
+  }
+
+  if (!profile) {
+    const { data: pBySub, error: errBySub } = await adminClient
+      .from('profiles')
+      .select('id, plan_status')
+      .eq('subscription_id', id)
+      .maybeSingle();
+    if (errBySub) {
+      console.error('[Webhook] DB error finding profile by subId on subscription.deleted:', errBySub);
+      throw new Error(`DB error finding profile: ${errBySub.message}`);
+    }
+    profile = pBySub;
+  }
+
+  if (profile) {
+    const { error: updateErr } = await adminClient
+      .from('profiles')
+      .update({
+        plan_status: 'cancelled',
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', profile.id);
+
+    if (updateErr) {
+      console.error(`[Webhook] ❌ DB update failed on subscription.deleted for ${profile.id}:`, updateErr);
+      throw new Error(`Database error on subscription.deleted: ${updateErr.message}`);
+    }
+
+    console.log(`[Webhook] Profile ${profile.id} plan_status marked as cancelled`);
+  }
 }
 
 // ── Subscription Paused ──────────────────────────────────────────
@@ -196,8 +361,6 @@ async function handleSubscriptionPaused(subscription) {
     subscriptionId: subscription.id,
     customerId: subscription.customer,
   });
-
-  // TODO: Temporarily deactivate tags, send re-activation email
 }
 
 // ── Subscription Resumed ─────────────────────────────────────────
@@ -206,16 +369,14 @@ async function handleSubscriptionResumed(subscription) {
     subscriptionId: subscription.id,
     customerId: subscription.customer,
   });
-
-  // TODO: Reactivate tags, send welcome back email
 }
 
 // Amounts above this threshold trigger an "unusually high payment" alert (in cents)
 const HIGH_PAYMENT_THRESHOLD_CENTS = 50000; // $500
 
-// ── Invoice Payment Succeeded (recurring charge went through) ────
+// ── Invoice Payment Succeeded (initial subscription or renewal) ──
 async function handlePaymentSucceeded(invoice) {
-  const { id, customer, subscription, amount_paid, billing_reason, hosted_invoice_url } = invoice;
+  const { id, customer, subscription, amount_paid, billing_reason, status, paid } = invoice;
 
   logEvent('💰 Payment succeeded', {
     invoiceId: id,
@@ -223,11 +384,15 @@ async function handlePaymentSucceeded(invoice) {
     subscriptionId: subscription,
     amountPaid: `$${(amount_paid / 100).toFixed(2)}`,
     billingReason: billing_reason,
-    // billing_reason values:
-    // 'subscription_create' — first payment
-    // 'subscription_cycle'  — recurring payment
-    // 'subscription_update' — plan change
+    status,
+    paid,
   });
+
+  // SAFEGUARD: Verify payment status - do not activate unpaid invoices
+  if (status !== 'paid') {
+    console.warn(`[Webhook] Invoice ${id} payment status is '${status}'. Skipping profile activation.`);
+    return;
+  }
 
   // SMS alert for unusually high payment amount
   if (amount_paid >= HIGH_PAYMENT_THRESHOLD_CENTS) {
@@ -236,23 +401,336 @@ async function handlePaymentSucceeded(invoice) {
     );
   }
 
-  // TODO: When database is added:
-  // 1. Record payment in transaction history
-  // 2. Update subscription status to 'active'
-  // 3. Extend service period
-  // 4. If billing_reason === 'subscription_create' → trigger fulfillment
-  // 5. Send receipt email with hosted_invoice_url
+  // Extract subscription ID supporting legacy and modern Stripe schemas (e.g. Dahlia parent.subscription_details)
+  const subscriptionId = 
+    (typeof subscription === 'string' ? subscription : subscription?.id) ||
+    invoice.parent?.subscription_details?.subscription ||
+    invoice.lines?.data?.[0]?.subscription ||
+    null;
+
+  // If this invoice is not tied to a subscription (e.g. one-off payment), skip subscription logic
+  if (!subscriptionId) {
+    console.log(`[Webhook] Invoice ${id} is not associated with a subscription. Skipping subscription processing.`);
+    return;
+  }
+  const customerId = typeof customer === 'string' ? customer : customer?.id;
+
+  // Retrieve subscription from Stripe to verify status and retrieve metadata
+  const sub = await stripe.subscriptions.retrieve(subscriptionId);
+
+  // SAFEGUARD: Do not activate unpaid or incomplete subscriptions
+  if (sub.status !== 'active' && sub.status !== 'trialing') {
+    console.warn(`[Webhook] Subscription ${subscriptionId} status is '${sub.status}'. Not activating profile.`);
+    return;
+  }
+
+  const adminClient = createAdminClient();
+  const userId = sub.metadata?.userId;
+
+  // Match subscription to authenticated customer profile:
+  // 1. By userId in subscription metadata
+  // 2. By stripe_customer_id in profiles
+  let profile = null;
+
+  const profileSelectCols =
+    'id, name, email, stripe_customer_id, plan, plan_status, subscription_id, tag_limit, shipping_name, shipping_street, shipping_city, shipping_state, shipping_zip, shipping_country';
+
+  if (userId) {
+    const { data: pById, error: errById } = await adminClient
+      .from('profiles')
+      .select(profileSelectCols)
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (errById) {
+      console.error(`[Webhook] DB error looking up profile by userId ${userId}:`, errById);
+      throw new Error(`DB error finding profile by userId: ${errById.message}`);
+    }
+    profile = pById;
+  }
+
+  if (!profile && customerId) {
+    const { data: pByCust, error: errByCust } = await adminClient
+      .from('profiles')
+      .select(profileSelectCols)
+      .eq('stripe_customer_id', customerId)
+      .maybeSingle();
+
+    if (errByCust) {
+      console.error(`[Webhook] DB error looking up profile by customer ${customerId}:`, errByCust);
+      throw new Error(`DB error finding profile by customer ID: ${errByCust.message}`);
+    }
+    profile = pByCust;
+  }
+
+  if (!profile) {
+    console.error(`[Webhook] ❌ No customer profile found for subscription ${subscriptionId} (userId: ${userId}, customerId: ${customerId})`);
+    throw new Error(`No customer profile found for subscription ${subscriptionId}`);
+  }
+
+  // ── 1. Calculate authoritative protection capacity from Stripe subscription items ─
+  const { capacity } = await resolveAuthoritativeCapacityWithStripeLookup(sub, stripe);
+  const plan = capacity.resolved ? capacity.plan : (profile.plan || 'starter');
+  const tagLimit = capacity.resolved ? capacity.totalCapacity : profile.tag_limit;
+
+  // Update customer profile with active subscription details.
+  // Never overwrite customer capacity with potentially stale metadata if Stripe items cannot be resolved.
+  const updatePayload = {
+    plan_status: 'active',
+    subscription_id: subscriptionId,
+    stripe_customer_id: customerId,
+    updated_at: new Date().toISOString(),
+  };
+
+  if (capacity.resolved) {
+    updatePayload.plan = capacity.plan;
+    updatePayload.tag_limit = capacity.totalCapacity;
+  } else {
+    console.warn(
+      `[Webhook] ⚠️ Could not resolve authoritative Stripe items on invoice.payment_succeeded for ${subscriptionId} (${capacity.reason}); preserving existing profile capacity (${profile.tag_limit}).`
+    );
+  }
+
+  const { error: updateErr } = await adminClient
+    .from('profiles')
+    .update(updatePayload)
+    .eq('id', profile.id);
+
+  if (updateErr) {
+    console.error(`[Webhook] ❌ DB update failed for profile ${profile.id}:`, updateErr);
+    throw new Error(`Database error updating customer profile: ${updateErr.message}`);
+  }
+
+  console.log(`[Webhook] ✅ Successfully activated subscription ${subscriptionId} for profile ${profile.id} (plan: ${plan}, capacity: ${tagLimit} slots, status: active)`);
+
+  // ── 2. Extract & normalize purchased physical hardware items (NO artificial tags!) ──
+  // Subscription metadata itemsJson/hardwareTotal only apply to the initial checkout invoice,
+  // never to subsequent recurring renewal invoices (billing_reason === 'subscription_cycle').
+  const isInitialSubscriptionInvoice = billing_reason === 'subscription_create';
+
+  let rawMetadataItems = null;
+  if (isInitialSubscriptionInvoice && sub.metadata?.itemsJson) {
+    try {
+      const parsedMeta = JSON.parse(sub.metadata.itemsJson);
+      if (Array.isArray(parsedMeta)) rawMetadataItems = parsedMeta;
+    } catch {}
+  }
+
+  const expectedHardwareTotalCents =
+    isInitialSubscriptionInvoice && sub.metadata?.hardwareTotal !== undefined && sub.metadata?.hardwareTotal !== ''
+      ? Number(sub.metadata.hardwareTotal)
+      : null;
+
+  // First try resolving from metadata (initial checkout) + any already-present invoice lines
+  let invoiceLines = invoice.lines?.data || [];
+  let resolved = resolveReconciledHardwareItems({
+    rawMetadataItems,
+    invoiceLines,
+    expectedHardwareTotalCents,
+  });
+
+  // If metadata items were absent, invalid, or failed reconciliation and invoice lines weren't expanded,
+  // retrieve the authoritative paid invoice lines from Stripe as the verified fallback.
+  const needsInvoiceFallback =
+    resolved.items.length === 0 &&
+    invoiceLines.length === 0 &&
+    (isInitialSubscriptionInvoice || (expectedHardwareTotalCents || 0) > 0);
+
+  if (needsInvoiceFallback) {
+    const invWithLines = await stripe.invoices.retrieve(invoice.id, { expand: ['lines.data'] });
+    invoiceLines = invWithLines.lines?.data || [];
+    resolved = resolveReconciledHardwareItems({
+      rawMetadataItems,
+      invoiceLines,
+      expectedHardwareTotalCents,
+    });
+  }
+
+  const hardwareItems = resolved.items;
+
+  // ── 3. Create persistent order record if physical products were purchased ──
+  if (hardwareItems.length > 0) {
+    const paymentIntentId = typeof invoice.payment_intent === 'string'
+      ? invoice.payment_intent
+      : invoice.payment_intent?.id;
+
+    const paymentId = invoice.id;
+    const { data: existingOrder, error: existingOrderErr } = await adminClient
+      .from('orders')
+      .select('id, order_number')
+      .eq('stripe_payment_id', paymentId)
+      .maybeSingle();
+
+    if (existingOrderErr) {
+      console.error(`[Webhook] ❌ DB error checking existing order for invoice ${paymentId}:`, existingOrderErr);
+      throw new Error(`Database error checking existing order: ${existingOrderErr.message}`);
+    }
+
+    if (!existingOrder) {
+      const orderNumber = `B2M-ORD-${Date.now().toString().slice(-6)}`;
+      const hardwareSubtotal = Number(
+        hardwareItems.reduce((sum, it) => sum + Number(it.amount), 0).toFixed(2)
+      );
+
+      let taxAmountCents = 0;
+      if (invoice.tax != null && Number.isFinite(Number(invoice.tax))) {
+        taxAmountCents = Number(invoice.tax);
+      } else if (Array.isArray(invoice.total_taxes) && invoice.total_taxes.length > 0) {
+        taxAmountCents = invoice.total_taxes.reduce((s, t) => s + (Number(t.amount) || 0), 0);
+      } else if (invoice.total != null && invoice.subtotal != null) {
+        taxAmountCents = Math.max(0, Number(invoice.total) - Number(invoice.subtotal));
+      }
+      const taxAmount = Number((taxAmountCents / 100).toFixed(2));
+
+      let shippingCostCents = Number(sub.metadata?.shippingTotal || 0);
+      if (!Number.isFinite(shippingCostCents) || shippingCostCents < 0) {
+        const shipLine = invoiceLines.find(
+          l => typeof l.description === 'string' && l.description.toLowerCase().startsWith('shipping')
+        );
+        shippingCostCents = shipLine ? Math.max(0, Number(shipLine.amount) || 0) : 0;
+      }
+      const shippingCost = Number((shippingCostCents / 100).toFixed(2));
+      const totalPaid = Number((Number(invoice.amount_paid || 0) / 100).toFixed(2));
+      const subscriptionCharges = Number(
+        Math.max(0, totalPaid - hardwareSubtotal - shippingCost - taxAmount).toFixed(2)
+      );
+
+      if (
+        !Number.isFinite(hardwareSubtotal) ||
+        hardwareSubtotal <= 0 ||
+        !Number.isFinite(subscriptionCharges) ||
+        !Number.isFinite(totalPaid)
+      ) {
+        throw new Error(
+          `Order financial reconciliation failed for invoice ${invoice.id} (hardware=${hardwareSubtotal}, sub=${subscriptionCharges}, total=${totalPaid})`
+        );
+      }
+
+      let metaShippingSnapshot = null;
+      if (sub.metadata?.shippingAddressJson) {
+        try {
+          const parsed = JSON.parse(sub.metadata.shippingAddressJson);
+          if (parsed && (parsed.line1 || parsed.street || parsed.city || parsed.postal_code || parsed.zip)) {
+            metaShippingSnapshot = parsed;
+          }
+        } catch {}
+      }
+
+      const invoiceShippingAddr = invoice.customer_shipping?.address || invoice.customer_address || null;
+      const hasInvoiceShipping = Boolean(
+        invoiceShippingAddr && (invoiceShippingAddr.line1 || invoiceShippingAddr.city || invoiceShippingAddr.postal_code)
+      );
+
+      let orderShippingAddress;
+      if (metaShippingSnapshot) {
+        orderShippingAddress = {
+          name: (metaShippingSnapshot.name || invoice.customer_shipping?.name || invoice.customer_name || profile.name || 'Customer').trim(),
+          line1: (metaShippingSnapshot.line1 || metaShippingSnapshot.street || '').trim(),
+          line2: (metaShippingSnapshot.line2 || '').trim(),
+          city: (metaShippingSnapshot.city || '').trim(),
+          state: (metaShippingSnapshot.state || '').trim(),
+          postal_code: (metaShippingSnapshot.postal_code || metaShippingSnapshot.zip || '').trim(),
+          country: (metaShippingSnapshot.country || 'US').trim(),
+        };
+      } else if (hasInvoiceShipping) {
+        orderShippingAddress = {
+          name: (invoice.customer_shipping?.name || invoice.customer_name || profile.name || 'Customer').trim(),
+          line1: (invoiceShippingAddr.line1 || '').trim(),
+          line2: (invoiceShippingAddr.line2 || '').trim(),
+          city: (invoiceShippingAddr.city || '').trim(),
+          state: (invoiceShippingAddr.state || '').trim(),
+          postal_code: (invoiceShippingAddr.postal_code || '').trim(),
+          country: (invoiceShippingAddr.country || 'US').trim(),
+        };
+      } else {
+        orderShippingAddress = {
+          name: (profile.shipping_name || profile.name || invoice.customer_name || 'Customer').trim(),
+          line1: (profile.shipping_street || '').trim(),
+          line2: '',
+          city: (profile.shipping_city || '').trim(),
+          state: (profile.shipping_state || '').trim(),
+          postal_code: (profile.shipping_zip || '').trim(),
+          country: (profile.shipping_country || 'US').trim(),
+        };
+      }
+
+      let resolvedShippingMethod = (sub.metadata?.shippingMethod || '').trim();
+      if (!resolvedShippingMethod) {
+        const shippingLine = invoiceLines.find(
+          l => typeof l.description === 'string' && l.description.toLowerCase().startsWith('shipping —')
+        );
+        if (shippingLine) {
+          const m = shippingLine.description.match(/^Shipping\s+—\s+([^(]+)/i);
+          if (m && m[1]) resolvedShippingMethod = m[1].trim();
+        }
+      }
+      if (!resolvedShippingMethod) {
+        resolvedShippingMethod = 'Standard Economy';
+      }
+
+      const orderData = {
+        order_number: orderNumber,
+        stripe_payment_id: paymentId,
+        user_id: profile.id,
+        customer_name: orderShippingAddress.name || profile.name || invoice.customer_name || 'Customer',
+        customer_email: profile.email || invoice.customer_email,
+        shipping_address: orderShippingAddress,
+        items: hardwareItems,
+        hardware_subtotal: hardwareSubtotal,
+        subscription_charges: subscriptionCharges,
+        shipping_cost: shippingCost,
+        shipping_method: resolvedShippingMethod,
+        tax_amount: taxAmount,
+        total_amount: totalPaid,
+        stripe_payment_intent_id: paymentIntentId,
+        stripe_invoice_id: invoice.id,
+        stripe_subscription_id: subscriptionId,
+        order_type: 'initial_checkout',
+        payment_status: 'paid',
+        fulfillment_status: 'unfulfilled',
+      };
+
+      const { data: newOrder, error: orderInsertErr } = await adminClient
+        .from('orders')
+        .insert(orderData)
+        .select('*')
+        .single();
+
+      if (orderInsertErr) {
+        // Concurrent webhook delivery already inserted this order -> safe idempotent no-op
+        if (orderInsertErr.code === '23505') {
+          console.log(`[Webhook] ⏩ Duplicate order insert prevented by unique constraint for invoice ${invoice.id}.`);
+        } else {
+          console.error('[Webhook] ❌ Failed to insert order:', orderInsertErr);
+          throw new Error(`Failed to persist order for invoice ${invoice.id}: ${orderInsertErr.message}`);
+        }
+      } else {
+        console.log(`[Webhook] 🛍️ Created order ${newOrder.order_number} for customer ${profile.id} with ${hardwareItems.length} product(s) [source: ${resolved.source}].`);
+        // Non-blocking transactional emails (Admin New Order + Customer Order Confirmation)
+        await sendNewOrderNotifications(newOrder, {
+          supabase: adminClient,
+          actorId: profile.id,
+          planName: plan,
+          billingCycle: sub.metadata?.billingCycle || null,
+        });
+      }
+    } else {
+      console.log(`[Webhook] ⏩ Order already recorded (${existingOrder.order_number}) for invoice ${invoice.id}. Skipping duplicate order creation.`);
+    }
+  } else {
+    console.log(`[Webhook] ℹ️ Invoice ${invoice.id} contains no physical hardware items (renewal or subscription only). No physical order created.`);
+  }
 
   if (billing_reason === 'subscription_create') {
-    console.log(`[Webhook] 🎉 First payment! Trigger hardware fulfillment for customer ${customer}`);
+    console.log(`[Webhook] 🎉 First payment confirmed! Active plan: ${plan} for customer ${customerId}`);
   } else if (billing_reason === 'subscription_cycle') {
-    console.log(`[Webhook] 🔁 Recurring payment of $${(amount_paid / 100).toFixed(2)} received`);
+    console.log(`[Webhook] 🔁 Renewal payment of $${(amount_paid / 100).toFixed(2)} confirmed for profile ${profile.id}`);
   }
 }
 
 // ── Invoice Payment Failed (card declined, expired, etc) ─────────
 async function handlePaymentFailed(invoice) {
-  const { id, customer, subscription, amount_due, attempt_count, next_payment_attempt, hosted_invoice_url } = invoice;
+  const { id, customer, subscription, amount_due, attempt_count, next_payment_attempt } = invoice;
 
   logEvent('❌ Payment FAILED', {
     invoiceId: id,
@@ -269,29 +747,72 @@ async function handlePaymentFailed(invoice) {
     ? new Date(next_payment_attempt * 1000).toLocaleString('en-US', { timeZone: 'UTC' }) + ' UTC'
     : 'No more retries — subscription will be cancelled';
 
-  // SMS on every payment failure
+  // SMS alerts
   await sendAdminSMS(
     `❌ Payment failed\nCustomer: ${customer}\nAmount: $${(amount_due / 100).toFixed(2)}\nAttempt #${attempt_count}\nNext retry: ${nextRetryStr}`
   );
 
-  // Additional SMS when failures keep repeating (attempt 2+)
   if (attempt_count >= 2) {
     await sendAdminSMS(
       `⚠️ Repeated failed payment — attempt #${attempt_count}\nCustomer: ${customer}\nSubscription: ${subscription}\nAmount: $${(amount_due / 100).toFixed(2)}`
     );
   }
 
-  // TODO: When database is added:
-  // 1. Mark account as "payment_failed" in DB
-  // 2. If attempt_count >= 3 → restrict features
-  // 3. Send custom failure email with update-card link
-  // 4. Create internal alert for support team
-  // 5. If no next_payment_attempt → subscription will be cancelled soon
+  // Extract subscription ID supporting legacy and modern Stripe schemas
+  const subscriptionId = 
+    (typeof subscription === 'string' ? subscription : subscription?.id) ||
+    invoice.parent?.subscription_details?.subscription ||
+    invoice.lines?.data?.[0]?.subscription ||
+    null;
 
-  if (!next_payment_attempt) {
-    console.log(`[Webhook] 🚨 FINAL ATTEMPT FAILED for subscription ${subscription}. Will be cancelled.`);
-  } else {
-    console.log(`[Webhook] ⚠️ Payment attempt ${attempt_count} failed. Retrying at ${new Date(next_payment_attempt * 1000).toISOString()}`);
+  // Update profile status to past_due if tied to a subscription
+  if (subscriptionId) {
+    const customerId = typeof customer === 'string' ? customer : customer?.id;
+    const adminClient = createAdminClient();
+
+    let profile = null;
+    const { data: pBySub, error: errBySub } = await adminClient
+      .from('profiles')
+      .select('id, plan_status')
+      .eq('subscription_id', subscriptionId)
+      .maybeSingle();
+
+    if (errBySub) {
+      console.error('[Webhook] DB error finding profile on payment.failed:', errBySub);
+      throw new Error(`DB error finding profile: ${errBySub.message}`);
+    }
+    profile = pBySub;
+
+    if (!profile && customerId) {
+      const { data: pByCust, error: errByCust } = await adminClient
+        .from('profiles')
+        .select('id, plan_status')
+        .eq('stripe_customer_id', customerId)
+        .maybeSingle();
+
+      if (errByCust) {
+        console.error('[Webhook] DB error finding profile by customer on payment.failed:', errByCust);
+        throw new Error(`DB error finding profile: ${errByCust.message}`);
+      }
+      profile = pByCust;
+    }
+
+    if (profile) {
+      const { error: updateErr } = await adminClient
+        .from('profiles')
+        .update({
+          plan_status: 'past_due',
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', profile.id);
+
+      if (updateErr) {
+        console.error(`[Webhook] ❌ DB update failed on payment.failed for ${profile.id}:`, updateErr);
+        throw new Error(`Database error on payment.failed: ${updateErr.message}`);
+      }
+
+      console.log(`[Webhook] Profile ${profile.id} plan_status marked as past_due`);
+    }
   }
 }
 

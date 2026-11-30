@@ -11,6 +11,7 @@ const STATUS_CONFIG = {
   manufactured: { label: 'Manufactured', color: '#6b21a8', bg: '#f3e8ff', icon: '🏭' },
   in_stock: { label: 'In Stock', color: '#065f46', bg: '#d1fae5', icon: '📦' },
   sold: { label: 'Sold', color: '#9a3412', bg: '#ffedd5', icon: '🛍️' },
+  shipped: { label: 'Shipped', color: '#1d4ed8', bg: '#e0e7ff', icon: '🚚' },
   active: { label: 'Activated', color: '#047857', bg: '#ecfdf5', icon: '🛡️' },
 };
 
@@ -34,6 +35,10 @@ export default function QRGeneratorPage() {
   const [scanLogs, setScanLogs] = useState([]);
   const [scanLoading, setScanLoading] = useState(false);
   const scannerInputRef = useRef(null);
+
+  // Return-to-stock confirmation modal state (for sold/shipped tags)
+  const [returnConfirmModal, setReturnConfirmModal] = useState(null);
+  const [returnConfirmLoading, setReturnConfirmLoading] = useState(false);
 
   useEffect(() => {
     fetchHistory();
@@ -103,13 +108,38 @@ export default function QRGeneratorPage() {
     window.print();
   };
 
-  const handleBulkStatusUpdate = async (targetStatus) => {
+  const handleBulkStatusUpdate = async (targetStatus, confirmReturnToStock = false) => {
     if (selectedHistoryTags.length === 0) return;
+
+    if (targetStatus === 'in_stock' && !confirmReturnToStock) {
+      const localSoldOrShipped = selectedHistoryTags.filter(
+        t => t.status === 'sold' || t.status === 'shipped'
+      );
+      if (localSoldOrShipped.length > 0) {
+        setReturnConfirmModal({
+          source: 'bulk',
+          affectedTags: localSoldOrShipped.map(t => ({ id: t.id, qr_code: t.qr_code, status: t.status })),
+          tagIds: selectedHistoryTags.map(t => t.id),
+        });
+        return;
+      }
+    }
+
     setBulkActionLoading(true);
     
     const tagIds = selectedHistoryTags.map(t => t.id);
-    const res = await updateTagStatusBulk(tagIds, targetStatus);
+    const res = await updateTagStatusBulk(tagIds, targetStatus, confirmReturnToStock);
     
+    if (res.requiresConfirmation && res.affectedTags?.length > 0) {
+      setReturnConfirmModal({
+        source: 'bulk',
+        affectedTags: res.affectedTags,
+        tagIds,
+      });
+      setBulkActionLoading(false);
+      return;
+    }
+
     if (res.success) {
       setHistory(prev => prev.map(item => {
         if (tagIds.includes(item.id)) {
@@ -126,9 +156,39 @@ export default function QRGeneratorPage() {
     setBulkActionLoading(false);
   };
 
+  const applyScannerResult = (res, codeToScan, targetStatus) => {
+    if (res.success && res.tag) {
+      playBeep(1046.5, 'sine', 0.12); // High C sound for success scan
+      const newLog = {
+        id: Date.now(),
+        tagId: res.tag.id,
+        code: res.tag.qr_code.toUpperCase(),
+        type: res.tag.type,
+        status: targetStatus,
+        prevStatus: res.previousStatus,
+        time: new Date().toLocaleTimeString('pt-BR'),
+        success: true
+      };
+      setScanLogs(prev => [newLog, ...prev]);
+      
+      // Update history in state
+      setHistory(prev => prev.map(t => t.id === res.tag.id ? { ...t, status: targetStatus } : t));
+    } else {
+      playBeep(250, 'sawtooth', 0.3); // Low tone for error
+      const newLog = {
+        id: Date.now(),
+        code: codeToScan,
+        time: new Date().toLocaleTimeString('pt-BR'),
+        success: false,
+        error: res.error || 'Code not found'
+      };
+      setScanLogs(prev => [newLog, ...prev]);
+    }
+  };
+
   const handleFastScannerSubmit = async (e) => {
     e.preventDefault();
-    if (!scanInput.trim() || scanLoading) return;
+    if (!scanInput.trim() || scanLoading || returnConfirmModal) return;
     
     let rawInput = scanInput.trim();
     if (rawInput.includes('/scan/')) {
@@ -157,39 +217,68 @@ export default function QRGeneratorPage() {
 
     setScanLoading(true);
 
-    const res = await scanAndUpdateTagStatus(codeToScan, targetStatus, selectedSkuId || null);
+    const res = await scanAndUpdateTagStatus(codeToScan, targetStatus, selectedSkuId || null, false);
 
-    if (res.success && res.tag) {
-      playBeep(1046.5, 'sine', 0.12); // High C sound for success scan
-      const newLog = {
-        id: Date.now(),
-        tagId: res.tag.id,
-        code: res.tag.qr_code.toUpperCase(),
-        type: res.tag.type,
-        status: targetStatus,
-        prevStatus: res.previousStatus,
-        time: new Date().toLocaleTimeString('pt-BR'),
-        success: true
-      };
-      setScanLogs(prev => [newLog, ...prev]);
-      
-      // Update history in state
-      setHistory(prev => prev.map(t => t.id === res.tag.id ? { ...t, status: targetStatus } : t));
-    } else {
-      playBeep(250, 'sawtooth', 0.3); // Low tone for error
-      const newLog = {
-        id: Date.now(),
-        code: codeToScan,
-        time: new Date().toLocaleTimeString('pt-BR'),
-        success: false,
-        error: res.error || 'Code not found'
-      };
-      setScanLogs(prev => [newLog, ...prev]);
+    if (res.requiresConfirmation && res.affectedTags?.length > 0) {
+      playBeep(440, 'triangle', 0.18);
+      setReturnConfirmModal({
+        source: 'scanner',
+        affectedTags: res.affectedTags,
+        codeToScan,
+        targetStatus,
+        skuId: selectedSkuId || null,
+      });
+      setScanLoading(false);
+      return;
     }
+
+    applyScannerResult(res, codeToScan, targetStatus);
 
     setScanInput('');
     setScanLoading(false);
     setTimeout(() => scannerInputRef.current?.focus(), 50);
+  };
+
+  const handleCancelReturnToStock = () => {
+    if (returnConfirmLoading) return;
+    const wasScanner = returnConfirmModal?.source === 'scanner';
+    setReturnConfirmModal(null);
+    if (wasScanner) {
+      setScanInput('');
+      setTimeout(() => scannerInputRef.current?.focus(), 50);
+    }
+  };
+
+  const handleConfirmReturnToStock = async () => {
+    if (!returnConfirmModal || returnConfirmLoading) return;
+    setReturnConfirmLoading(true);
+
+    try {
+      if (returnConfirmModal.source === 'scanner') {
+        const { codeToScan, targetStatus, skuId } = returnConfirmModal;
+        const res = await scanAndUpdateTagStatus(codeToScan, targetStatus, skuId, true);
+        applyScannerResult(res, codeToScan, targetStatus);
+        setReturnConfirmModal(null);
+        setScanInput('');
+        setTimeout(() => scannerInputRef.current?.focus(), 50);
+      } else if (returnConfirmModal.source === 'bulk') {
+        const { tagIds } = returnConfirmModal;
+        const res = await updateTagStatusBulk(tagIds, 'in_stock', true);
+        if (res.success) {
+          setHistory(prev => prev.map(item =>
+            tagIds.includes(item.id) ? { ...item, status: 'in_stock' } : item
+          ));
+          setSelectedHistoryTags([]);
+          playBeep(900, 'sine', 0.2);
+        } else {
+          alert(`Error updating status: ${res.error}`);
+          playBeep(300, 'sawtooth', 0.3);
+        }
+        setReturnConfirmModal(null);
+      }
+    } finally {
+      setReturnConfirmLoading(false);
+    }
   };
 
   const handleUndoScan = async (log) => {
@@ -229,6 +318,7 @@ export default function QRGeneratorPage() {
     manufactured: history.filter(t => t.status === 'manufactured').length,
     in_stock: history.filter(t => t.status === 'in_stock').length,
     sold: history.filter(t => t.status === 'sold').length,
+    shipped: history.filter(t => t.status === 'shipped').length,
     active: history.filter(t => t.status === 'active').length,
   };
 
@@ -255,6 +345,9 @@ export default function QRGeneratorPage() {
             </span>
             <span style={{ padding: '6px 12px', background: '#ffedd5', color: '#9a3412', borderRadius: '20px', fontSize: '12px', fontWeight: '700' }}>
               🛍️ Sold: {counts.sold}
+            </span>
+            <span style={{ padding: '6px 12px', background: '#e0e7ff', color: '#1d4ed8', borderRadius: '20px', fontSize: '12px', fontWeight: '700' }}>
+              🚚 Shipped: {counts.shipped}
             </span>
             <span style={{ padding: '6px 12px', background: '#ecfdf5', color: '#047857', borderRadius: '20px', fontSize: '12px', fontWeight: '700' }}>
               🛡️ Active: {counts.active}
@@ -397,7 +490,7 @@ export default function QRGeneratorPage() {
         <div className="no-print">
           {/* Status Filter Badges */}
           <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
-            {['all', 'generated', 'manufactured', 'in_stock', 'sold', 'active'].map(st => (
+            {['all', 'generated', 'manufactured', 'in_stock', 'sold', 'shipped', 'active'].map(st => (
               <button
                 key={st}
                 onClick={() => setStatusFilter(st)}
@@ -500,7 +593,12 @@ export default function QRGeneratorPage() {
                 ) : (
                   filteredHistory.map((item) => {
                     const isSelected = selectedHistoryTags.some((t) => t.id === item.id);
-                    const cfg = STATUS_CONFIG[item.status] || STATUS_CONFIG.unregistered;
+                    const cfg = STATUS_CONFIG[item.status] || {
+                      label: item.status ? item.status.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase()) : 'Unknown',
+                      color: '#475569',
+                      bg: '#f1f5f9',
+                      icon: '🏷️'
+                    };
                     return (
                       <tr key={item.id} style={{ background: isSelected ? '#eff6ff' : 'transparent' }}>
                         <td>
@@ -698,6 +796,134 @@ export default function QRGeneratorPage() {
                   </tbody>
                 </table>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Return Tag to Stock Confirmation Modal */}
+      {returnConfirmModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="return-stock-modal-title"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.6)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1000,
+            padding: '16px'
+          }}
+        >
+          <div
+            className="admin-card"
+            style={{
+              width: '100%',
+              maxWidth: '480px',
+              backgroundColor: '#ffffff',
+              borderRadius: '12px',
+              padding: '24px',
+              boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
+              border: '1px solid #fed7aa'
+            }}
+          >
+            <h2
+              id="return-stock-modal-title"
+              style={{ margin: '0 0 12px 0', fontSize: '1.15rem', fontWeight: '700', color: '#9a3412' }}
+            >
+              Return Tag to Stock?
+            </h2>
+
+            <p style={{ margin: '0 0 10px 0', fontSize: '14px', color: '#1e293b', lineHeight: 1.5 }}>
+              This QR code has already been sold or shipped.
+            </p>
+            <p style={{ margin: '0 0 16px 0', fontSize: '14px', color: '#334155', lineHeight: 1.5 }}>
+              Are you sure you want to return this tag to inventory?
+            </p>
+
+            <div
+              style={{
+                background: '#f8fafc',
+                border: '1px solid #e2e8f0',
+                borderRadius: '8px',
+                padding: '12px',
+                marginBottom: '20px',
+                maxHeight: '180px',
+                overflowY: 'auto',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px'
+              }}
+            >
+              {(returnConfirmModal.affectedTags || []).map((t) => {
+                const statusCfg = STATUS_CONFIG[t.status] || {
+                  label: t.status ? t.status.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase()) : 'Unknown',
+                  color: '#475569',
+                  bg: '#f1f5f9',
+                  icon: '🏷️'
+                };
+                return (
+                  <div
+                    key={t.id || t.qr_code}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '12px'
+                    }}
+                  >
+                    <span style={{ fontFamily: 'monospace', fontWeight: '700', fontSize: '13px', color: '#0f172a' }}>
+                      {t.qr_code}
+                    </span>
+                    <span
+                      style={{
+                        padding: '3px 10px',
+                        borderRadius: '12px',
+                        fontSize: '11px',
+                        fontWeight: '700',
+                        backgroundColor: statusCfg.bg,
+                        color: statusCfg.color,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px'
+                      }}
+                    >
+                      <span>{statusCfg.icon}</span>
+                      <span>{statusCfg.label}</span>
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+              <button
+                type="button"
+                onClick={handleCancelReturnToStock}
+                disabled={returnConfirmLoading}
+                className="btn btn-outline"
+                style={{ padding: '9px 16px', fontSize: '13px', fontWeight: '600' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmReturnToStock}
+                disabled={returnConfirmLoading}
+                className="btn"
+                style={{
+                  backgroundColor: '#ea580c',
+                  color: '#ffffff',
+                  padding: '9px 18px',
+                  fontSize: '13px',
+                  fontWeight: '700'
+                }}
+              >
+                {returnConfirmLoading ? 'Returning...' : 'Yes, Return to Stock'}
+              </button>
             </div>
           </div>
         </div>

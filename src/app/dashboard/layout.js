@@ -35,9 +35,12 @@ export default function DashboardLayout({ children }) {
     router.push('/');
   };
 
+  const isActiveSubscriber = profile?.plan_status === 'active' && !!profile?.subscription_id;
+
   const navItems = [
     { href: '/dashboard', label: 'Dashboard', icon: '🏠' },
     { href: '/dashboard/tags', label: 'My Tags', icon: '🏷️' },
+    { href: isActiveSubscriber ? '/dashboard/order' : '/#pricing', label: 'Order Hardware', icon: '🛒' },
     { href: '/dashboard/alerts', label: 'Scan Alerts', icon: '🔔' },
     { href: '/dashboard/chat', label: 'Inbox (Chats)', icon: '💬' },
     { href: '/dashboard/subscription', label: 'My Plan', icon: '💳' },

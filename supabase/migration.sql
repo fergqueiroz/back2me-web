@@ -64,13 +64,14 @@ CREATE TABLE IF NOT EXISTS tags (
   photo_url TEXT,
   phone TEXT,
   created_at TIMESTAMPTZ DEFAULT NOW(),
-  activated_at TIMESTAMPTZ
+  activated_at TIMESTAMPTZ,
+  deactivated_at TIMESTAMPTZ
 );
 
 -- Expand tags_status_check constraint for existing databases
 ALTER TABLE tags DROP CONSTRAINT IF EXISTS tags_status_check;
 ALTER TABLE tags ADD CONSTRAINT tags_status_check 
-  CHECK (status IN ('unregistered', 'generated', 'manufactured', 'in_stock', 'sold', 'active', 'inactive'));
+  CHECK (status IN ('unregistered', 'generated', 'manufactured', 'in_stock', 'sold', 'active', 'inactive', 'deactivated'));
 
 -- ── 3. EMERGENCY CONTACTS ────────────────────────────────────
 CREATE TABLE IF NOT EXISTS emergency_contacts (

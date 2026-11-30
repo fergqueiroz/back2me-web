@@ -122,3 +122,49 @@ export function validateAddress(addr) {
   const isValid = Object.keys(errors).length === 0;
   return { isValid, errors };
 }
+
+/**
+ * Authoritative shipping rate calculation shared by frontend previews and backend checkout APIs.
+ * Preserves all established Back2Me shipping zones, rates, and US free standard shipping (>= $15.00).
+ */
+export function calculateShippingRate({ country = "US", method = "standard", hardwareSubtotalCents = 0 } = {}) {
+  const countryCode = String(country || "US").trim().toUpperCase();
+  const countryObj = COUNTRIES.find(c => c.code === countryCode);
+  const zoneKey = countryObj ? countryObj.zone : (countryCode === "US" ? "domestic_eua" : "africa_asia");
+  const zone = shippingZones[zoneKey] || shippingZones.domestic_eua;
+
+  const isExpress = String(method || "").toLowerCase().includes("express");
+  const methodKey = isExpress ? "express" : "standard";
+  const methodName = isExpress ? "Priority Express" : "Standard Economy";
+  const days = isExpress ? zone.exp_time : zone.std_time;
+
+  const safeHardwareCents = Math.max(0, Math.round(Number(hardwareSubtotalCents) || 0));
+  if (safeHardwareCents === 0) {
+    return {
+      zoneKey,
+      zoneName: zone.name,
+      methodKey,
+      methodName,
+      days,
+      shippingCents: 0,
+      shippingDollars: 0,
+      isFree: false,
+    };
+  }
+
+  const isFree = methodKey === "standard" && Boolean(zone.free_eligible) && safeHardwareCents >= 1500;
+  const shippingCents = isFree
+    ? 0
+    : Math.round((isExpress ? zone.express : zone.standard) * 100);
+
+  return {
+    zoneKey,
+    zoneName: zone.name,
+    methodKey,
+    methodName,
+    days,
+    shippingCents,
+    shippingDollars: Number((shippingCents / 100).toFixed(2)),
+    isFree,
+  };
+}

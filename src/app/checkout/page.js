@@ -1,6 +1,7 @@
 'use client';
 
-import { useSearchParams } from 'next/navigation';
+import { useSearchParams, useRouter } from 'next/navigation';
+import { createClient } from '@/lib/supabase/client';
 import { useState, useEffect, Suspense, useCallback } from 'react';
 import OrderSummary from '../components/OrderSummary';
 import Link from 'next/link';
@@ -11,6 +12,7 @@ import StripeProvider from '../components/StripeProvider';
 
 function CheckoutContent() {
   const searchParams = useSearchParams();
+  const router = useRouter();
   const planId = searchParams.get('plan') || 'starter';
   const billingCycle = searchParams.get('billing') || 'monthly';
   const stepParam = searchParams.get('step');
@@ -34,7 +36,8 @@ function CheckoutContent() {
   const [taxBreakdown, setTaxBreakdown] = useState(null);
   const [amountDue, setAmountDue] = useState(null);
   const [checkoutAttemptId, setCheckoutAttemptId] = useState('');
-  const [checkoutSessionToken, setCheckoutSessionToken] = useState(null);
+  const [user, setUser] = useState(null);
+  const [authLoading, setAuthLoading] = useState(true);
 
   // Invalidate tax calculation whenever cart items or shipping address change
   const invalidateTaxAndPayment = useCallback(() => {
@@ -42,7 +45,6 @@ function CheckoutContent() {
     setTaxAmount(null);
     setTaxBreakdown(null);
     setAmountDue(null);
-    setCheckoutSessionToken(null);
     setStripeError('');
   }, []);
 
@@ -61,13 +63,34 @@ function CheckoutContent() {
 
   useEffect(() => {
     setMounted(true);
+    const supabase = createClient();
+
+    async function checkAuth() {
+      try {
+        const { data: { user: currentUser } } = await supabase.auth.getUser();
+        setUser(currentUser || null);
+
+        // If not authenticated and visitor requested step 2 or 3 directly, redirect to login
+        if (!currentUser && initialStep > 1) {
+          const nextUrl = `/checkout?plan=${encodeURIComponent(planId)}&billing=${encodeURIComponent(billingCycle)}&step=${initialStep}`;
+          router.push(`/login?next=${encodeURIComponent(nextUrl)}`);
+        }
+      } catch (err) {
+        console.error('Auth verification error:', err);
+      } finally {
+        setAuthLoading(false);
+      }
+    }
+
+    checkAuth();
+
     fetch('/api/inventory/stock')
       .then(res => res.json())
       .then(data => {
         if (data?.stock) setStock(data.stock);
       })
       .catch(console.error);
-  }, []);
+  }, [initialStep, planId, billingCycle, router]);
 
   const planData = {
     starter: { name: 'Starter Kit', limit: 3, monthlyPrice: '4.90', yearlyPrice: '49.00' },
@@ -143,6 +166,17 @@ function CheckoutContent() {
     setLoadingPayment(true);
     setStripeError('');
 
+    // Enforce authentication before initializing payment
+    const supabase = createClient();
+    const { data: { user: currentUser } } = await supabase.auth.getUser();
+    if (!currentUser) {
+      setStripeError('Please log in or create an account to complete checkout.');
+      const nextUrl = `/checkout?plan=${encodeURIComponent(planId)}&billing=${encodeURIComponent(billingCycle)}&step=2`;
+      router.push(`/login?next=${encodeURIComponent(nextUrl)}`);
+      setLoadingPayment(false);
+      return;
+    }
+
     // Generate unique, server-validated attempt ID for this checkout flow
     const attemptId = (typeof crypto !== 'undefined' && crypto.randomUUID) 
       ? crypto.randomUUID() 
@@ -161,7 +195,6 @@ function CheckoutContent() {
           checkoutAttemptId: attemptId,
           existingSubscriptionId: subscriptionId || undefined,
           existingCustomerId: customerId || undefined,
-          checkoutSessionToken: checkoutSessionToken || undefined,
         }),
       });
 
@@ -174,7 +207,6 @@ function CheckoutContent() {
       setClientSecret(data.clientSecret);
       setSubscriptionId(data.subscriptionId);
       setCustomerId(data.customerId);
-      if (data.checkoutSessionToken) setCheckoutSessionToken(data.checkoutSessionToken);
 
       // Capture exact tax & amount due if calculated by Stripe
       if (data.tax != null) {
@@ -362,7 +394,15 @@ function CheckoutContent() {
           <div className="step-tracker">
             <div className={`step-item ${step >= 1 ? 'active' : ''}`} onClick={() => { if (step > 1) { invalidateTaxAndPayment(); setStep(1); } }} style={{ cursor: step > 1 ? 'pointer' : 'default' }}>1. Build Your Kit</div>
             <div className={`step-arrow`}>→</div>
-            <div className={`step-item ${step >= 2 ? 'active' : ''}`} onClick={() => { invalidateTaxAndPayment(); setStep(2); }} style={{ cursor: 'pointer' }}>2. Shipping & Address</div>
+            <div className={`step-item ${step >= 2 ? 'active' : ''}`} onClick={() => { 
+              if (!user) {
+                const nextUrl = `/checkout?plan=${encodeURIComponent(planId)}&billing=${encodeURIComponent(billingCycle)}&step=2`;
+                router.push(`/login?next=${encodeURIComponent(nextUrl)}`);
+                return;
+              }
+              invalidateTaxAndPayment(); 
+              setStep(2); 
+            }} style={{ cursor: 'pointer' }}>2. Shipping & Address</div>
             <div className={`step-arrow`}>→</div>
             <div className={`step-item ${step >= 3 ? 'active' : ''}`}>3. Secure Payment</div>
           </div>
@@ -383,6 +423,42 @@ function CheckoutContent() {
           <div className="payment-error" style={{ marginBottom: '24px' }}>
             <span className="error-icon">⚠️</span>
             {stripeError}
+          </div>
+        )}
+
+        {!user && !authLoading && step === 1 && (
+          <div style={{
+            background: '#f8fafc',
+            border: '1px solid #e2e8f0',
+            borderRadius: '12px',
+            padding: '12px 18px',
+            marginBottom: '24px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '12px'
+          }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <span style={{ fontSize: '18px' }}>🔐</span>
+              <span style={{ fontSize: '13px', color: '#334155', fontWeight: '500' }}>
+                Account required: You will need to log in or create an account to complete checkout.
+              </span>
+            </div>
+            <Link 
+              href={`/login?next=${encodeURIComponent('/checkout?plan=' + planId + '&billing=' + billingCycle)}`}
+              style={{
+                fontSize: '13px',
+                fontWeight: '600',
+                color: '#ea580c',
+                textDecoration: 'none',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '4px'
+              }}
+            >
+              Sign In / Register →
+            </Link>
           </div>
         )}
 
@@ -429,7 +505,14 @@ function CheckoutContent() {
                 <div className="checkout-actions">
                   <button 
                     className="btn btn-navy" 
-                    onClick={() => setStep(2)}
+                    onClick={() => {
+                      if (!user) {
+                        const nextUrl = `/checkout?plan=${encodeURIComponent(planId)}&billing=${encodeURIComponent(billingCycle)}&step=2`;
+                        router.push(`/login?next=${encodeURIComponent(nextUrl)}`);
+                        return;
+                      }
+                      setStep(2);
+                    }}
                     disabled={totalItems === 0}
                   >
                     Continue to Shipping

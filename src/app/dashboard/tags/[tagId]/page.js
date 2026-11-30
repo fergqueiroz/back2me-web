@@ -12,6 +12,8 @@ export default function TagDetailPage() {
   const [tag, setTag] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [showDeactivateModal, setShowDeactivateModal] = useState(false);
+  const [deactivating, setDeactivating] = useState(false);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
@@ -24,7 +26,6 @@ export default function TagDetailPage() {
     category: '',
     owner_message: '',
     medical_info: '',
-    status: 'active',
     photo_url: '',
     phone: ''
   });
@@ -57,7 +58,6 @@ export default function TagDetailPage() {
       category: data.category || 'other',
       owner_message: data.owner_message || '',
       medical_info: data.medical_info || '',
-      status: data.status,
       photo_url: data.photo_url || '',
       phone: data.phone || ''
     });
@@ -88,8 +88,36 @@ export default function TagDetailPage() {
     setSuccessMsg('');
   };
 
+  const handleDeactivate = async () => {
+    setDeactivating(true);
+    setError("");
+    try {
+      const res = await fetch("/api/tags/deactivate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tagId: tag.id })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to deactivate tag");
+      }
+      setTag({ ...tag, status: "deactivated", deactivated_at: new Date().toISOString() });
+      setShowDeactivateModal(false);
+      setSuccessMsg("Tag has been permanently deactivated. One subscription slot has been released.");
+    } catch (err) {
+      setError(err.message);
+      setShowDeactivateModal(false);
+    } finally {
+      setDeactivating(false);
+    }
+  };
+
   const handleSave = async (e) => {
     e.preventDefault();
+    if (tag?.status === 'deactivated') {
+      setError('This tag has been permanently deactivated and cannot be modified.');
+      return;
+    }
     setSaving(true);
     setError('');
 
@@ -126,7 +154,14 @@ export default function TagDetailPage() {
         finalPhotoUrl = publicUrlData.publicUrl;
       }
 
-      const updateData = { ...formData, photo_url: finalPhotoUrl };
+      const updateData = {
+        assigned_to: formData.assigned_to,
+        category: formData.category,
+        owner_message: formData.owner_message,
+        medical_info: formData.medical_info,
+        photo_url: finalPhotoUrl,
+        phone: formData.phone,
+      };
 
       const { error } = await supabase
         .from('tags')
@@ -185,8 +220,8 @@ export default function TagDetailPage() {
           <h1 className="dash-page-title" style={{ margin: 0 }}>{tag.assigned_to || 'Tag Details'}</h1>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <span className={`dash-stat-status ${tag.status === 'active' ? 'active' : 'warning'}`} style={{ position: 'static' }}>
-            {tag.status === 'active' ? 'Active' : 'Inactive'}
+          <span className={`dash-stat-status ${tag.status === 'active' ? 'active' : tag.status === 'deactivated' ? 'danger' : 'warning'}`} style={{ position: 'static' }}>
+            {tag.status === 'active' ? 'Active' : tag.status === 'deactivated' ? 'Deactivated' : 'Not Activated'}
           </span>
           <Link href={`/scan/${tag.id}`} target="_blank" className="btn btn-outline" style={{ padding: '8px 16px', fontSize: '0.8rem' }}>
             Preview Public Page
@@ -199,6 +234,14 @@ export default function TagDetailPage() {
         {/* Left Col: Edit Form */}
         <div style={{ background: '#fff', borderRadius: '16px', padding: '32px', border: '1px solid #e8ecf1' }}>
           <h2 className="dash-section-title">Tag Information</h2>
+          {tag.status === "deactivated" && (
+            <div style={{ background: "#fef2f2", border: "1px solid #fecaca", color: "#991b1b", borderRadius: "12px", padding: "16px 20px", marginBottom: "20px" }}>
+              <h4 style={{ margin: "0 0 4px", fontWeight: "700" }}>Permanently Deactivated</h4>
+              <p style={{ margin: 0, fontSize: "0.85rem", lineHeight: "1.4" }}>
+                This tag has been permanently deactivated. Its QR code and communication features are disabled, and it can never be used or reactivated again.
+              </p>
+            </div>
+          )}
           
           {error && <div className="login-error" style={{ marginBottom: '20px' }}>{error}</div>}
           {successMsg && <div style={{ background: '#dcfce7', color: '#16a34a', padding: '10px 14px', borderRadius: '8px', marginBottom: '20px', fontSize: '0.85rem' }}>{successMsg}</div>}
@@ -299,24 +342,36 @@ export default function TagDetailPage() {
               />
             </div>
 
-            <div className="form-group" style={{ marginTop: '10px' }}>
-              <label>Tag Status</label>
-              <select
-                name="status"
-                value={formData.status}
-                onChange={handleChange}
-                style={{ width: '100%', padding: '12px 16px', border: '1px solid #d0d5dd', borderRadius: '10px', fontSize: '0.95rem', background: '#fff' }}
-              >
-                <option value="active">Active (Scannable)</option>
-                <option value="inactive">Inactive (Hidden when scanned)</option>
-              </select>
-            </div>
-
-            <div style={{ marginTop: '16px', display: 'flex', justifyContent: 'flex-end' }}>
-              <button type="submit" className="btn btn-navy" disabled={saving}>
-                {saving ? 'Saving...' : 'Save Changes'}
+            <div style={{ marginTop: "16px", display: "flex", justifyContent: "flex-end" }}>
+              <button type="submit" className="btn btn-navy" disabled={saving || tag.status === "deactivated"}>
+                {saving ? "Saving..." : "Save Changes"}
               </button>
             </div>
+
+            {tag.status !== "deactivated" && (
+              <div style={{ marginTop: "32px", paddingTop: "20px", borderTop: "1px solid #e8ecf1" }}>
+                <h4 style={{ fontSize: "0.95rem", color: "#dc2626", margin: "0 0 8px", fontWeight: "600" }}>Permanent Deactivation</h4>
+                <p style={{ fontSize: "0.8rem", color: "#666", margin: "0 0 16px", lineHeight: "1.4" }}>
+                  Permanently disable this tag and release 1 slot in your subscription. Once deactivated, this tag cannot be reactivated.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setShowDeactivateModal(true)}
+                  style={{
+                    backgroundColor: "#fff",
+                    color: "#dc2626",
+                    border: "1px solid #dc2626",
+                    borderRadius: "8px",
+                    padding: "8px 16px",
+                    fontSize: "0.85rem",
+                    fontWeight: "600",
+                    cursor: "pointer"
+                  }}
+                >
+                  Deactivate Tag
+                </button>
+              </div>
+            )}
           </form>
         </div>
 
@@ -362,6 +417,68 @@ export default function TagDetailPage() {
         </div>
 
       </div>
+      {/* ── Confirmation Modal: Permanent Deactivation ── */}
+      {showDeactivateModal && (
+        <div style={{
+          position: "fixed",
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+          backgroundColor: "rgba(0, 0, 0, 0.5)",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          zIndex: 9999,
+          padding: "20px"
+        }}>
+          <div style={{
+            background: "#fff",
+            borderRadius: "16px",
+            padding: "32px",
+            maxWidth: "480px",
+            width: "100%",
+            boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)"
+          }}>
+            <h3 style={{ fontSize: "1.25rem", fontWeight: "700", color: "#1a2744", margin: "0 0 16px" }}>
+              Deactivate Tag?
+            </h3>
+            <div style={{ color: "#4b5563", fontSize: "0.95rem", lineHeight: "1.6", marginBottom: "24px" }}>
+              <p style={{ margin: "0 0 12px" }}>Are you sure you want to deactivate this tag?</p>
+              <p style={{ margin: "0 0 12px" }}>Once deactivated, this tag can never be used or reactivated again.</p>
+              <p style={{ margin: 0 }}>Deactivating this tag will free up one slot in your subscription.</p>
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "12px" }}>
+              <button
+                type="button"
+                onClick={() => setShowDeactivateModal(false)}
+                className="btn btn-outline"
+                disabled={deactivating}
+                style={{ padding: "8px 16px", fontSize: "0.9rem" }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleDeactivate}
+                disabled={deactivating}
+                style={{
+                  backgroundColor: "#dc2626",
+                  color: "#fff",
+                  border: "none",
+                  borderRadius: "8px",
+                  padding: "8px 18px",
+                  fontSize: "0.9rem",
+                  fontWeight: "600",
+                  cursor: deactivating ? "wait" : "pointer"
+                }}
+              >
+                {deactivating ? "Deactivating..." : "Deactivate Tag"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

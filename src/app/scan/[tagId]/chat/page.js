@@ -25,6 +25,7 @@ export default function FinderChatPage() {
   }, [params.tagId]);
 
   if (!tag || !finderSessionId) return <div className="scan-public-page"><div className="dash-spinner" style={{ margin: 'auto' }}/></div>;
+  if (tag.status === 'deactivated') return <div className="scan-public-page"><div className="scan-container text-center"><h2>This tag has been permanently deactivated.</h2><p>Communication with the owner is permanently disabled.</p></div></div>;
   if (tag.status !== 'active') return <div className="scan-public-page">Tag inactive.</div>;
 
   const ownerName = tag.profiles?.name?.split(' ')[0] || 'The Owner';

@@ -18,6 +18,7 @@ export default function ShippingStage({ hardwareTotal, onShippingUpdate }) {
     name: '',
     email: '',
     street: '',
+    line2: '',
     city: '',
     state: '',
     zip: '',
@@ -72,6 +73,7 @@ export default function ShippingStage({ hardwareTotal, onShippingUpdate }) {
       customerEmail: addr.email,
       customerAddress: {
         line1: addr.street,
+        line2: addr.line2 || '',
         city: addr.city,
         state: addr.state,
         postal_code: addr.zip,
@@ -92,7 +94,7 @@ export default function ShippingStage({ hardwareTotal, onShippingUpdate }) {
     }
     updateParent(address.zone, method, address);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [address.name, address.email, address.street, address.city, address.state, address.zip, address.country, hardwareTotal]);
+  }, [address.name, address.email, address.street, address.line2, address.city, address.state, address.zip, address.country, hardwareTotal]);
 
   const { errors } = validateAddress(address);
 
@@ -165,6 +167,16 @@ export default function ShippingStage({ hardwareTotal, onShippingUpdate }) {
               style={touched.street && errors.street ? { borderColor: '#E53935' } : {}}
             />
             {touched.street && errors.street && <span style={{ color: '#E53935', fontSize: '11px', marginTop: '4px', display: 'block' }}>{errors.street}</span>}
+          </div>
+
+          <div className="form-group full">
+            <label>Apartment, Suite, Unit (Optional)</label>
+            <input 
+              type="text" 
+              placeholder="Apt 4B, Suite 200, Unit 12" 
+              value={address.line2} 
+              onChange={e => setAddress({...address, line2: e.target.value})} 
+            />
           </div>
 
           <div className="form-group half">

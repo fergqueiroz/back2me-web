@@ -1,10 +1,31 @@
 'use client';
 
+import { useState, useEffect } from 'react';
+import { createClient } from '@/lib/supabase/client';
 import ProductsShowcase from './components/ProductsShowcase';
 import PricingGrid from './components/PricingGrid';
 import Link from 'next/link';
 
 export default function Home() {
+  const [user, setUser] = useState(null);
+
+  useEffect(() => {
+    const supabase = createClient();
+    supabase.auth.getUser().then(({ data }) => {
+      if (data?.user) {
+        setUser(data.user);
+      }
+    });
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      setUser(session?.user || null);
+    });
+
+    return () => {
+      subscription?.unsubscribe();
+    };
+  }, []);
+
   const scrollToPricing = (e) => {
     e.preventDefault();
     const pricingEl = document.getElementById('pricing');
@@ -36,9 +57,15 @@ export default function Home() {
             <li><a href="#pricing" onClick={scrollToPricing}>Plans</a></li>
           </ul>
           <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-            <Link href="/login" className="btn btn-orange nav-cta" id="nav-cta">
-              Login
-            </Link>
+            {user ? (
+              <Link href="/dashboard" className="btn btn-orange nav-cta" id="nav-cta">
+                My Dashboard
+              </Link>
+            ) : (
+              <Link href="/login" className="btn btn-orange nav-cta" id="nav-cta">
+                Login
+              </Link>
+            )}
           </div>
         </div>
       </nav>
