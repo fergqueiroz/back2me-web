@@ -854,3 +854,162 @@ export function buildAdminInquiryNotificationEmail(inquiry, options = {}) {
 
   return { subject, html, text: textLines.join('\n') };
 }
+
+const GENERIC_TAG_TYPE_LABELS = {
+  wristband: 'Wristband',
+  pet_tag: 'Pet Tag',
+  luggage_tag: 'Luggage Tag',
+  sticker: 'Smart Sticker',
+};
+
+const GENERIC_MESSAGE_KIND_LABELS = {
+  text: 'New text message',
+  photo: 'New photo shared',
+  location: 'Location shared in private chat',
+};
+
+/**
+ * 5. Owner Alert — Registered QR Tag Scanned (Strictly Privacy-Safe)
+ *
+ * Intentionally excludes children's/assigned names, medical info, personal phone
+ * numbers, raw messages, private photos/URLs, and GPS coordinates.
+ */
+export function buildOwnerScanAlertEmail({ tagType, scannedAt } = {}, options = {}) {
+  const typeLabel = GENERIC_TAG_TYPE_LABELS[tagType] || 'Smart Tag';
+  const scanTime = formatDate(scannedAt || new Date().toISOString());
+  const alertsUrl = `${getAppUrl(options)}/dashboard/alerts`;
+
+  const subject = 'Your Back2Me tag has been scanned!';
+
+  const bodyHtml = `
+    <p style="margin:0 0 18px 0;font-size:15px;line-height:1.65;color:${BRAND.textBody};">
+      One of your registered <strong>Back2Me Global</strong> tags was just scanned. Sign in to your private dashboard to view the scan details and monitor your inbox for any incoming messages.
+    </p>
+
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:${BRAND.surface};border:1px solid ${BRAND.border};border-left:4px solid ${BRAND.orange};border-radius:8px;margin-bottom:22px;">
+      <tr>
+        <td style="padding:16px 18px;">
+          <div style="font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:${BRAND.textMuted};margin-bottom:8px;">
+            Scan Summary
+          </div>
+          <div style="font-size:14px;color:${BRAND.textDark};line-height:1.7;">
+            <strong>Tag Type:</strong> ${escapeHtml(typeLabel)}<br/>
+            <strong>Detected:</strong> ${escapeHtml(scanTime)}
+          </div>
+        </td>
+      </tr>
+    </table>
+
+    <div style="margin-top:20px;">
+      <a href="${escapeHtml(alertsUrl)}" class="cta-btn" style="display:inline-block;background-color:${BRAND.orange};color:${BRAND.white};font-size:15px;font-weight:700;text-decoration:none;padding:13px 26px;border-radius:8px;">
+        View Scan Alerts &rarr;
+      </a>
+    </div>
+
+    <p style="margin:20px 0 0 0;font-size:12px;line-height:1.6;color:${BRAND.textMuted};">
+      For your family&rsquo;s privacy, sensitive profile details and location information are only shown inside your authenticated Back2Me Global dashboard.
+    </p>
+  `;
+
+  const html = renderEmailShell({
+    preheader: 'One of your Back2Me Global tags was just scanned. Sign in to view details.',
+    badgeText: 'Scan Alert',
+    title: 'Your Back2Me Tag Was Scanned',
+    subtitle: 'Open your secure dashboard to check scan details and any incoming messages.',
+    orderNumber: null,
+    bodyHtml,
+    footerNote: `Need assistance? Contact Back2Me Global Support at <a href="mailto:${SUPPORT_EMAIL}" style="color:${BRAND.navy};font-weight:600;">${SUPPORT_EMAIL}</a>.`,
+    options,
+  });
+
+  const textLines = [
+    'YOUR BACK2ME TAG HAS BEEN SCANNED!',
+    '',
+    'One of your registered Back2Me Global tags was just scanned.',
+    `Tag Type: ${typeLabel}`,
+    `Detected: ${scanTime}`,
+    '',
+    `Sign in to view Scan Alerts: ${alertsUrl}`,
+    '',
+    'For your privacy, personal details and location data are only displayed inside your authenticated Back2Me Global dashboard.',
+  ];
+
+  return { subject, html, text: textLines.join('\n') };
+}
+
+/**
+ * 6. Owner Alert — New Incoming Finder Message (Strictly Privacy-Safe)
+ *
+ * Intentionally excludes children's/assigned names, medical info, personal phone
+ * numbers, raw message text, private photos/media URLs, and GPS coordinates.
+ */
+export function buildOwnerNewMessageAlertEmail(
+  { tagType, sessionId, messageType, sentAt } = {},
+  options = {}
+) {
+  const typeLabel = GENERIC_TAG_TYPE_LABELS[tagType] || 'Smart Tag';
+  const kindLabel = GENERIC_MESSAGE_KIND_LABELS[messageType] || 'New message';
+  const messageTime = formatDate(sentAt || new Date().toISOString());
+  const chatUrl = sessionId
+    ? `${getAppUrl(options)}/dashboard/chat?session=${encodeURIComponent(sessionId)}`
+    : `${getAppUrl(options)}/dashboard/chat`;
+
+  const subject = 'Someone is trying to reach you!';
+
+  const bodyHtml = `
+    <p style="margin:0 0 18px 0;font-size:15px;line-height:1.65;color:${BRAND.textBody};">
+      Someone who scanned one of your registered <strong>Back2Me Global</strong> tags sent you a message in your private recovery chat.
+    </p>
+
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:${BRAND.surface};border:1px solid ${BRAND.border};border-left:4px solid ${BRAND.orange};border-radius:8px;margin-bottom:22px;">
+      <tr>
+        <td style="padding:16px 18px;">
+          <div style="font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:${BRAND.textMuted};margin-bottom:8px;">
+            Notification Summary
+          </div>
+          <div style="font-size:14px;color:${BRAND.textDark};line-height:1.7;">
+            <strong>Tag Type:</strong> ${escapeHtml(typeLabel)}<br/>
+            <strong>Activity:</strong> ${escapeHtml(kindLabel)}<br/>
+            <strong>Received:</strong> ${escapeHtml(messageTime)}
+          </div>
+        </td>
+      </tr>
+    </table>
+
+    <div style="margin-top:20px;">
+      <a href="${escapeHtml(chatUrl)}" class="cta-btn" style="display:inline-block;background-color:${BRAND.orange};color:${BRAND.white};font-size:15px;font-weight:700;text-decoration:none;padding:13px 26px;border-radius:8px;">
+        Open Inbox (Chats) &rarr;
+      </a>
+    </div>
+
+    <p style="margin:20px 0 0 0;font-size:12px;line-height:1.6;color:${BRAND.textMuted};">
+      For your privacy, message contents, photos, and shared locations are never included in emails and can only be viewed inside your authenticated Back2Me Global dashboard.
+    </p>
+  `;
+
+  const html = renderEmailShell({
+    preheader: 'Someone sent a message regarding your Back2Me Global tag. Sign in to reply.',
+    badgeText: 'Recovery Message Alert',
+    title: 'Someone Is Trying to Reach You',
+    subtitle: 'Sign in to your Back2Me Global inbox to view the message and respond privately.',
+    orderNumber: null,
+    bodyHtml,
+    footerNote: `Need assistance? Contact Back2Me Global Support at <a href="mailto:${SUPPORT_EMAIL}" style="color:${BRAND.navy};font-weight:600;">${SUPPORT_EMAIL}</a>.`,
+    options,
+  });
+
+  const textLines = [
+    'SOMEONE IS TRYING TO REACH YOU!',
+    '',
+    'Someone who scanned one of your registered Back2Me Global tags sent you a message in your private recovery chat.',
+    `Tag Type: ${typeLabel}`,
+    `Activity: ${kindLabel}`,
+    `Received: ${messageTime}`,
+    '',
+    `Sign in to open Inbox (Chats): ${chatUrl}`,
+    '',
+    'For your privacy, message contents, photos, and shared locations are only available inside your authenticated Back2Me Global dashboard.',
+  ];
+
+  return { subject, html, text: textLines.join('\n') };
+}

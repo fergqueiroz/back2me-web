@@ -180,6 +180,7 @@ async function main() {
   const twilioGuard = await import(pathToFileURL(path.join(ROOT, 'src/lib/twilio-guard.js')).href);
   const qrUrl = await import(pathToFileURL(path.join(ROOT, 'src/lib/qr-url.js')).href);
   const emailTemplates = await import(pathToFileURL(path.join(ROOT, 'src/lib/email-templates.js')).href);
+  const ownerNotifs = await import(pathToFileURL(path.join(ROOT, 'src/lib/owner-notifications.js')).href);
 
   // ── 1. Twilio SMS Removal & Voice-Only Architecture ──────────────────────
   console.log('── 1. Twilio SMS Removal & Masked Voice Preservation ──');
@@ -325,6 +326,7 @@ async function main() {
       (id) => {
         if (id === './supabase/server') return { createAdminClient: () => mockDb };
         if (id === './app-env.js') return loadServerModule('src/lib/app-env.js', require, prodEnv);
+        if (id === './owner-notifications.js') return ownerNotifs;
         if (id === './email-templates') return emailTemplates;
         return require(id);
       },
@@ -385,6 +387,7 @@ async function main() {
       (id) => {
         if (id === './supabase/server') return { createAdminClient: () => mockDb };
         if (id === './app-env.js') return loadServerModule('src/lib/app-env.js', require, devBlockedEnv);
+        if (id === './owner-notifications.js') return ownerNotifs;
         if (id === './email-templates') return emailTemplates;
         return require(id);
       },
@@ -411,6 +414,7 @@ async function main() {
       (id) => {
         if (id === './supabase/server') return { createAdminClient: () => mockDb };
         if (id === './app-env.js') return loadServerModule('src/lib/app-env.js', require, devAllowedEnv);
+        if (id === './owner-notifications.js') return ownerNotifs;
         if (id === './email-templates') return emailTemplates;
         return require(id);
       },
@@ -571,6 +575,7 @@ async function main() {
       (id) => {
         if (id === './supabase/server') return { createAdminClient: () => createMockSupabase() };
         if (id === './app-env.js') return loadServerModule('src/lib/app-env.js', require, stagingEmailEnv);
+        if (id === './owner-notifications.js') return ownerNotifs;
         if (id === './email-templates') return emailTemplates;
         return require(id);
       },
@@ -592,6 +597,7 @@ async function main() {
       (id) => {
         if (id === './supabase/server') return { createAdminClient: () => createMockSupabase() };
         if (id === './app-env.js') return loadServerModule('src/lib/app-env.js', require, prodEmailEnv);
+        if (id === './owner-notifications.js') return ownerNotifs;
         if (id === './email-templates') return emailTemplates;
         return require(id);
       },

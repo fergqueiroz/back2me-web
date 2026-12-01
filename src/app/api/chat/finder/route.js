@@ -1,6 +1,7 @@
-import { NextResponse } from 'next/server';
+import { NextResponse, after } from 'next/server';
 import { cookies } from 'next/headers';
 import { createAdminClient } from '@/lib/supabase/server';
+import { sendOwnerNewMessageAlertEmail } from '@/lib/email-service';
 import {
   FINDER_COOKIE_NAME,
   isUuid,
@@ -25,7 +26,7 @@ async function authorizeFinderForTag(tagId) {
   const adminSupabase = createAdminClient();
   const { data: tag, error: tagErr } = await adminSupabase
     .from('tags')
-    .select('id, status')
+    .select('id, status, user_id, type')
     .eq('id', tagId)
     .maybeSingle();
 
@@ -232,6 +233,26 @@ export async function POST(request) {
       .from('chat_sessions')
       .update({ updated_at: new Date().toISOString() })
       .eq('id', chatSession.id);
+
+    // Schedule reliable post-response Owner email alert (Vercel waitUntil via next/server after)
+    if (auth.tag?.user_id) {
+      after(async () => {
+        try {
+          await sendOwnerNewMessageAlertEmail({
+            messageId: inserted.id,
+            messageCreatedAt: inserted.created_at,
+            messageType: inserted.type,
+            sessionId: chatSession.id,
+            tagId,
+            tagType: auth.tag.type,
+            ownerUserId: auth.tag.user_id,
+            finderSessionId: session.sid,
+          });
+        } catch (notifyErr) {
+          console.error('[chat/finder POST] Post-response message email error:', notifyErr?.message);
+        }
+      });
+    }
 
     return NextResponse.json({ message: inserted });
   } catch (err) {

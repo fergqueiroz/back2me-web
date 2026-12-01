@@ -246,6 +246,7 @@ CREATE TABLE public.chat_sessions (
   tag_id uuid NOT NULL,
   finder_session_id text NOT NULL,
   status text DEFAULT 'active'::text,
+  owner_last_read_at timestamp with time zone,
   created_at timestamp with time zone DEFAULT now(),
   updated_at timestamp with time zone DEFAULT now(),
   CONSTRAINT chat_sessions_pkey PRIMARY KEY (id),
@@ -390,12 +391,28 @@ CREATE TABLE public.inquiries (
   CONSTRAINT inquiries_pkey PRIMARY KEY (id)
 );
 
+-- 2.15 notification_email_cooldowns (concurrency-safe Owner alert email cooldowns)
+CREATE TABLE public.notification_email_cooldowns (
+  dedupe_key text NOT NULL,
+  notification_type text NOT NULL,
+  tag_id uuid NOT NULL,
+  finder_session_id text NOT NULL,
+  last_claimed_at timestamp with time zone DEFAULT now() NOT NULL,
+  last_event_id uuid,
+  email_count integer DEFAULT 1 NOT NULL,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
+  CONSTRAINT notification_email_cooldowns_pkey PRIMARY KEY (dedupe_key),
+  CONSTRAINT notification_email_cooldowns_tag_id_fkey FOREIGN KEY (tag_id) REFERENCES public.tags(id) ON DELETE CASCADE,
+  CONSTRAINT notification_email_cooldowns_type_check CHECK ((notification_type = ANY (ARRAY['owner_scan_alert'::text, 'owner_message_alert'::text])))
+);
+
 -- =============================================================================
--- 3. INDEXES (15 SECONDARY & PARTIAL UNIQUE INDEXES)
+-- 3. INDEXES (16 SECONDARY & PARTIAL UNIQUE INDEXES)
 -- =============================================================================
 CREATE INDEX idx_emergency_contacts_tag_id ON public.emergency_contacts USING btree (tag_id);
 CREATE INDEX idx_messages_scan_id ON public.messages USING btree (scan_id);
 CREATE INDEX idx_messages_tag_id ON public.messages USING btree (tag_id);
+CREATE INDEX idx_messages_unread_lookup ON public.messages USING btree (tag_id, finder_session_id, sender_type, created_at);
 CREATE INDEX idx_orders_created_at ON public.orders USING btree (created_at DESC);
 CREATE INDEX idx_orders_fulfillment_status ON public.orders USING btree (fulfillment_status);
 CREATE UNIQUE INDEX idx_orders_stripe_inv_unique ON public.orders USING btree (stripe_invoice_id) WHERE (stripe_invoice_id IS NOT NULL);
@@ -671,8 +688,156 @@ BEGIN
 END;
 $function$;
 
+-- 4.8 Atomic, monotonic chat read-watermark advancer (service_role only)
+CREATE OR REPLACE FUNCTION public.advance_chat_session_read_watermark(
+  p_session_id uuid,
+  p_owner_id uuid,
+  p_last_displayed_message_id uuid
+)
+RETURNS timestamp with time zone
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_msg_created_at timestamp with time zone;
+  v_updated_watermark timestamp with time zone;
+BEGIN
+  IF p_session_id IS NULL OR p_owner_id IS NULL OR p_last_displayed_message_id IS NULL THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT m.created_at
+    INTO v_msg_created_at
+    FROM public.chat_sessions cs
+    JOIN public.tags t
+      ON t.id = cs.tag_id
+     AND t.user_id = p_owner_id
+    JOIN public.messages m
+      ON m.id = p_last_displayed_message_id
+     AND m.tag_id = cs.tag_id
+     AND m.finder_session_id = cs.finder_session_id
+     AND m.sender_type = 'finder'
+   WHERE cs.id = p_session_id
+   LIMIT 1;
+
+  IF v_msg_created_at IS NULL THEN
+    RETURN NULL;
+  END IF;
+
+  UPDATE public.chat_sessions
+     SET owner_last_read_at = GREATEST(
+       COALESCE(owner_last_read_at, '-infinity'::timestamp with time zone),
+       v_msg_created_at
+     )
+   WHERE id = p_session_id
+  RETURNING owner_last_read_at INTO v_updated_watermark;
+
+  RETURN v_updated_watermark;
+END;
+$function$;
+
+-- 4.9 Atomic cooldown claim for Owner notification emails (service_role only)
+CREATE OR REPLACE FUNCTION public.claim_owner_notification_email(
+  p_dedupe_key text,
+  p_notification_type text,
+  p_tag_id uuid,
+  p_finder_session_id text,
+  p_event_id uuid,
+  p_cooldown_seconds integer
+)
+RETURNS TABLE (
+  claimed boolean,
+  email_count integer,
+  last_claimed_at timestamp with time zone
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_count integer;
+  v_claimed_at timestamp with time zone;
+  v_cooldown integer := GREATEST(COALESCE(p_cooldown_seconds, 0), 0);
+BEGIN
+  INSERT INTO public.notification_email_cooldowns (
+    dedupe_key,
+    notification_type,
+    tag_id,
+    finder_session_id,
+    last_claimed_at,
+    last_event_id,
+    email_count
+  )
+  VALUES (
+    p_dedupe_key,
+    p_notification_type,
+    p_tag_id,
+    p_finder_session_id,
+    NOW(),
+    p_event_id,
+    1
+  )
+  ON CONFLICT (dedupe_key) DO UPDATE
+    SET last_claimed_at = NOW(),
+        last_event_id = EXCLUDED.last_event_id,
+        email_count = public.notification_email_cooldowns.email_count + 1
+  WHERE public.notification_email_cooldowns.last_claimed_at <= NOW() - make_interval(secs => v_cooldown)
+  RETURNING
+    public.notification_email_cooldowns.email_count,
+    public.notification_email_cooldowns.last_claimed_at
+  INTO v_count, v_claimed_at;
+
+  IF FOUND THEN
+    RETURN QUERY SELECT true, v_count, v_claimed_at;
+  ELSE
+    RETURN QUERY SELECT false, NULL::integer, NULL::timestamp with time zone;
+  END IF;
+END;
+$function$;
+
+-- 4.10 Release Owner notification email cooldown claim on transient error (service_role only)
+CREATE OR REPLACE FUNCTION public.release_owner_notification_email_claim(
+  p_dedupe_key text,
+  p_event_id uuid
+)
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_deleted integer := 0;
+  v_updated integer := 0;
+BEGIN
+  IF p_dedupe_key IS NULL OR p_event_id IS NULL THEN
+    RETURN false;
+  END IF;
+
+  DELETE FROM public.notification_email_cooldowns
+   WHERE dedupe_key = p_dedupe_key
+     AND last_event_id = p_event_id
+     AND email_count <= 1;
+  GET DIAGNOSTICS v_deleted = ROW_COUNT;
+
+  IF v_deleted > 0 THEN
+    RETURN true;
+  END IF;
+
+  UPDATE public.notification_email_cooldowns
+     SET email_count = GREATEST(email_count - 1, 0),
+         last_claimed_at = '-infinity'::timestamp with time zone
+   WHERE dedupe_key = p_dedupe_key
+     AND last_event_id = p_event_id
+     AND email_count > 1;
+  GET DIAGNOSTICS v_updated = ROW_COUNT;
+
+  RETURN v_updated > 0;
+END;
+$function$;
+
 -- =============================================================================
--- 5. ROW LEVEL SECURITY (ENABLED ON ALL 14 PUBLIC TABLES) & HARDENED POLICIES
+-- 5. ROW LEVEL SECURITY (ENABLED ON ALL 15 PUBLIC TABLES) & HARDENED POLICIES
 -- =============================================================================
 ALTER TABLE public.admin_audit_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.chat_sessions ENABLE ROW LEVEL SECURITY;
@@ -682,6 +847,7 @@ ALTER TABLE public.inventory_ledger ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.inventory_skus ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.marketing_sessions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.messages ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.notification_email_cooldowns ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.payment_fulfillment_locks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
@@ -820,6 +986,11 @@ CREATE POLICY "Service role only for inquiries"
   ON public.inquiries FOR ALL
   USING (false);
 
+-- 5.15 notification_email_cooldowns (service_role only)
+CREATE POLICY "Service role only for notification email cooldowns"
+  ON public.notification_email_cooldowns FOR ALL
+  USING (false);
+
 -- =============================================================================
 -- 6. EXPLICIT LEAST-PRIVILEGE & COLUMN-LEVEL API PERMISSIONS
 --    (Required because automatic API access grants are DISABLED on this project)
@@ -838,6 +1009,7 @@ REVOKE ALL ON TABLE
   public.inventory_skus,
   public.marketing_sessions,
   public.messages,
+  public.notification_email_cooldowns,
   public.orders,
   public.payment_fulfillment_locks,
   public.profiles,
@@ -846,7 +1018,7 @@ REVOKE ALL ON TABLE
   public.tags
 FROM PUBLIC, anon, authenticated;
 
--- 6.3 service_role: full access to all 14 tables (server routes/actions/webhooks)
+-- 6.3 service_role: full access to all 15 tables (server routes/actions/webhooks)
 GRANT ALL ON TABLE
   public.admin_audit_logs,
   public.chat_sessions,
@@ -856,6 +1028,7 @@ GRANT ALL ON TABLE
   public.inventory_skus,
   public.marketing_sessions,
   public.messages,
+  public.notification_email_cooldowns,
   public.orders,
   public.payment_fulfillment_locks,
   public.profiles,
@@ -953,6 +1126,15 @@ GRANT EXECUTE ON FUNCTION public.get_public_tag_scan(text) TO anon, authenticate
 
 REVOKE ALL ON FUNCTION public.get_public_tag_emergency_contacts(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.get_public_tag_emergency_contacts(text) TO anon, authenticated, service_role;
+
+REVOKE ALL ON FUNCTION public.advance_chat_session_read_watermark(uuid, uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.advance_chat_session_read_watermark(uuid, uuid, uuid) TO service_role;
+
+REVOKE ALL ON FUNCTION public.claim_owner_notification_email(text, text, uuid, text, uuid, integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.claim_owner_notification_email(text, text, uuid, text, uuid, integer) TO service_role;
+
+REVOKE ALL ON FUNCTION public.release_owner_notification_email_claim(text, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.release_owner_notification_email_claim(text, uuid) TO service_role;
 
 -- =============================================================================
 -- 7. REALTIME PUBLICATION CONFIGURATION (OWNER-ONLY VIA RLS)

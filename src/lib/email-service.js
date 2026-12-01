@@ -6,11 +6,14 @@
 
 import { createAdminClient } from './supabase/server';
 import { isCanonicalProductionEnv } from './app-env.js';
+import { hasOwnerAlreadyViewedMessage } from './owner-notifications.js';
 import {
   buildAdminNewOrderEmail,
   buildCustomerOrderConfirmationEmail,
   buildCustomerOrderShippedEmail,
   buildAdminInquiryNotificationEmail,
+  buildOwnerScanAlertEmail,
+  buildOwnerNewMessageAlertEmail,
 } from './email-templates';
 
 const RESEND_API_URL = 'https://api.resend.com/emails';
@@ -398,6 +401,236 @@ export async function sendAdminInquiryNotification(inquiry, options = {}) {
     });
   } catch (err) {
     console.error('[Email] sendAdminInquiryNotification non-blocking error:', err?.message);
+    return { ok: false, status: 'failed', error: err?.message || 'Unexpected error' };
+  }
+}
+
+export const OWNER_SCAN_ALERT_COOLDOWN_SECONDS = 15 * 60; // 15 minutes per (tag, finder session)
+export const OWNER_MESSAGE_ALERT_COOLDOWN_SECONDS = 10 * 60; // 10 minutes per (tag, finder session)
+
+async function resolveOwnerEmail(client, ownerUserId) {
+  if (!client || !ownerUserId) return null;
+  const { data, error } = await client
+    .from('profiles')
+    .select('email')
+    .eq('id', ownerUserId)
+    .maybeSingle();
+  if (error || !data?.email) return null;
+  return String(data.email).trim().toLowerCase();
+}
+
+async function claimNotificationCooldown(client, params) {
+  const { data, error } = await client.rpc('claim_owner_notification_email', {
+    p_dedupe_key: params.dedupeKey,
+    p_notification_type: params.notificationType,
+    p_tag_id: params.tagId,
+    p_finder_session_id: params.finderSessionId,
+    p_event_id: params.eventId,
+    p_cooldown_seconds: params.cooldownSeconds,
+  });
+
+  if (error) {
+    console.warn('[Email] Cooldown claim RPC warning:', error.message);
+    return { ok: false, claimed: false, error: error.message };
+  }
+
+  const row = Array.isArray(data) ? data[0] : data;
+  return { ok: true, claimed: Boolean(row?.claimed), emailCount: row?.email_count ?? null };
+}
+
+async function releaseNotificationCooldown(client, dedupeKey, eventId) {
+  if (!client || !dedupeKey || !eventId) return;
+  try {
+    await client.rpc('release_owner_notification_email_claim', {
+      p_dedupe_key: dedupeKey,
+      p_event_id: eventId,
+    });
+  } catch (err) {
+    console.warn('[Email] Cooldown release warning:', err?.message);
+  }
+}
+
+/**
+ * Sends a privacy-safe, concurrency-safe Owner scan alert email via Resend.
+ * - Uses atomic Postgres upsert cooldown (`claim_owner_notification_email`, 15m window).
+ * - Respects EMAIL_DEV_ALLOWLIST and staging isolation.
+ * - Releases the cooldown claim on transient delivery failure so future scans aren't silenced.
+ * - Strictly non-blocking: never throws.
+ */
+export async function sendOwnerScanAlertEmail(
+  { scanId, tagId, tagType, ownerUserId, finderSessionId, scannedAt } = {},
+  options = {}
+) {
+  const client = options.supabase || (() => {
+    try {
+      return createAdminClient();
+    } catch {
+      return null;
+    }
+  })();
+
+  try {
+    if (!client || !scanId || !tagId || !ownerUserId || !finderSessionId) {
+      return { ok: false, skipped: true, status: 'invalid_scan_alert_params' };
+    }
+
+    const dedupeKey = `scan:${tagId}:${finderSessionId}`;
+    const cooldownSeconds = Number.isFinite(options.cooldownSeconds)
+      ? options.cooldownSeconds
+      : OWNER_SCAN_ALERT_COOLDOWN_SECONDS;
+
+    const claim = await claimNotificationCooldown(client, {
+      dedupeKey,
+      notificationType: 'owner_scan_alert',
+      tagId,
+      finderSessionId,
+      eventId: scanId,
+      cooldownSeconds,
+    });
+
+    if (!claim.ok) {
+      return { ok: false, skipped: true, status: 'cooldown_unavailable', error: claim.error };
+    }
+    if (!claim.claimed) {
+      return { ok: true, skipped: true, status: 'cooldown_skipped' };
+    }
+
+    const ownerEmail = options.ownerEmail || (await resolveOwnerEmail(client, ownerUserId));
+    if (!ownerEmail) {
+      await releaseNotificationCooldown(client, dedupeKey, scanId);
+      return { ok: false, skipped: true, status: 'missing_owner_email' };
+    }
+
+    const template = buildOwnerScanAlertEmail({ tagType, scannedAt }, options);
+    const result = await sendTransactionalEmail({
+      emailType: 'owner_scan_alert',
+      orderId: scanId,
+      orderNumber: `SCAN-${String(scanId).slice(0, 8)}`,
+      targetType: 'scan_events',
+      to: ownerEmail,
+      replyTo: CUSTOMER_REPLY_TO,
+      subject: template.subject,
+      html: template.html,
+      text: template.text,
+      idempotencyKey: `owner_scan_alert:${scanId}`,
+      supabase: client,
+      actorId: ownerUserId,
+      fetchImpl: options.fetchImpl || globalThis.fetch,
+    });
+
+    if (result.status === 'failed') {
+      await releaseNotificationCooldown(client, dedupeKey, scanId);
+    }
+
+    return result;
+  } catch (err) {
+    console.error('[Email] sendOwnerScanAlertEmail non-blocking error:', err?.message);
+    return { ok: false, status: 'failed', error: err?.message || 'Unexpected error' };
+  }
+}
+
+/**
+ * Sends a privacy-safe, concurrency-safe Owner incoming Finder message alert email via Resend.
+ * - First-contact guarantee: only skips if the Owner has ACTUALLY viewed this exact message
+ *   (`chat_sessions.owner_last_read_at >= messageCreatedAt`). Opening an empty chat earlier
+ *   never suppresses the first Finder message alert.
+ * - Subsequent messages are atomically throttled via `claim_owner_notification_email` (10m window).
+ * - Respects EMAIL_DEV_ALLOWLIST and staging isolation.
+ * - Strictly non-blocking: never throws.
+ */
+export async function sendOwnerNewMessageAlertEmail(
+  {
+    messageId,
+    messageCreatedAt,
+    messageType,
+    sessionId,
+    tagId,
+    tagType,
+    ownerUserId,
+    finderSessionId,
+  } = {},
+  options = {}
+) {
+  const client = options.supabase || (() => {
+    try {
+      return createAdminClient();
+    } catch {
+      return null;
+    }
+  })();
+
+  try {
+    if (!client || !messageId || !tagId || !ownerUserId || !finderSessionId) {
+      return { ok: false, skipped: true, status: 'invalid_message_alert_params' };
+    }
+
+    // Check whether the Owner has ALREADY viewed this exact persisted message
+    if (sessionId && messageCreatedAt) {
+      const { data: sessionRow, error: sessErr } = await client
+        .from('chat_sessions')
+        .select('owner_last_read_at')
+        .eq('id', sessionId)
+        .maybeSingle();
+
+      if (!sessErr && hasOwnerAlreadyViewedMessage(sessionRow?.owner_last_read_at, messageCreatedAt)) {
+        return { ok: true, skipped: true, status: 'already_viewed' };
+      }
+    }
+
+    const dedupeKey = `msg:${tagId}:${finderSessionId}`;
+    const cooldownSeconds = Number.isFinite(options.cooldownSeconds)
+      ? options.cooldownSeconds
+      : OWNER_MESSAGE_ALERT_COOLDOWN_SECONDS;
+
+    const claim = await claimNotificationCooldown(client, {
+      dedupeKey,
+      notificationType: 'owner_message_alert',
+      tagId,
+      finderSessionId,
+      eventId: messageId,
+      cooldownSeconds,
+    });
+
+    if (!claim.ok) {
+      return { ok: false, skipped: true, status: 'cooldown_unavailable', error: claim.error };
+    }
+    if (!claim.claimed) {
+      return { ok: true, skipped: true, status: 'cooldown_skipped' };
+    }
+
+    const ownerEmail = options.ownerEmail || (await resolveOwnerEmail(client, ownerUserId));
+    if (!ownerEmail) {
+      await releaseNotificationCooldown(client, dedupeKey, messageId);
+      return { ok: false, skipped: true, status: 'missing_owner_email' };
+    }
+
+    const template = buildOwnerNewMessageAlertEmail(
+      { tagType, sessionId, messageType, sentAt: messageCreatedAt },
+      options
+    );
+    const result = await sendTransactionalEmail({
+      emailType: 'owner_message_alert',
+      orderId: messageId,
+      orderNumber: `MSG-${String(messageId).slice(0, 8)}`,
+      targetType: 'messages',
+      to: ownerEmail,
+      replyTo: CUSTOMER_REPLY_TO,
+      subject: template.subject,
+      html: template.html,
+      text: template.text,
+      idempotencyKey: `owner_message_alert:${messageId}`,
+      supabase: client,
+      actorId: ownerUserId,
+      fetchImpl: options.fetchImpl || globalThis.fetch,
+    });
+
+    if (result.status === 'failed') {
+      await releaseNotificationCooldown(client, dedupeKey, messageId);
+    }
+
+    return result;
+  } catch (err) {
+    console.error('[Email] sendOwnerNewMessageAlertEmail non-blocking error:', err?.message);
     return { ok: false, status: 'failed', error: err?.message || 'Unexpected error' };
   }
 }

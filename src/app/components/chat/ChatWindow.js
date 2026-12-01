@@ -3,8 +3,16 @@
 import { useState, useEffect, useRef } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import Link from 'next/link';
+import { getLatestDisplayedFinderMessage } from '@/lib/owner-notifications';
 
-export default function ChatWindow({ tagId, scanId, userRole, finderSessionId, ownerName }) {
+export default function ChatWindow({
+  tagId,
+  scanId,
+  userRole,
+  finderSessionId,
+  ownerName,
+  onFinderMessagesRendered,
+}) {
   const [messages, setMessages] = useState([]);
   const [inputText, setInputText] = useState('');
   const [loading, setLoading] = useState(true);
@@ -85,18 +93,21 @@ export default function ChatWindow({ tagId, scanId, userRole, finderSessionId, o
     };
     initOwnerSession();
 
-    const query = supabase
-      .from('messages')
-      .select('*')
-      .eq('tag_id', tagId)
-      .eq('finder_session_id', finderSessionId)
-      .order('created_at', { ascending: true });
+    const fetchOwnerMessages = async (isInitial = false) => {
+      const { data } = await supabase
+        .from('messages')
+        .select('*')
+        .eq('tag_id', tagId)
+        .eq('finder_session_id', finderSessionId)
+        .order('created_at', { ascending: true });
 
-    query.then(({ data }) => {
       if (data) setMessages(data);
-      setLoading(false);
-      scrollToBottom();
-    });
+      if (isInitial) {
+        setLoading(false);
+        scrollToBottom();
+      }
+    };
+    fetchOwnerMessages(true);
 
     const channelName = `chat:tag_${tagId}_f_${finderSessionId}`;
     const channel = supabase.channel(channelName)
@@ -124,12 +135,39 @@ export default function ChatWindow({ tagId, scanId, userRole, finderSessionId, o
           setSessionStatus(payload.new.status);
         }
       })
-      .subscribe();
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          fetchOwnerMessages(false);
+        }
+      });
 
     return () => {
       supabase.removeChannel(channel);
     };
   }, [tagId, scanId, userRole, finderSessionId]);
+
+  // Notify parent ONLY after persisted Finder messages are actually displayed in a visible tab
+  useEffect(() => {
+    if (userRole !== 'owner' || loading || typeof onFinderMessagesRendered !== 'function') {
+      return undefined;
+    }
+
+    const reportDisplayedIfVisible = () => {
+      if (typeof document === 'undefined' || document.visibilityState !== 'visible') return;
+      const latestFinderMsg = getLatestDisplayedFinderMessage(messages);
+      if (latestFinderMsg) {
+        onFinderMessagesRendered(latestFinderMsg);
+      }
+    };
+
+    reportDisplayedIfVisible();
+    document.addEventListener('visibilitychange', reportDisplayedIfVisible);
+    window.addEventListener('focus', reportDisplayedIfVisible);
+    return () => {
+      document.removeEventListener('visibilitychange', reportDisplayedIfVisible);
+      window.removeEventListener('focus', reportDisplayedIfVisible);
+    };
+  }, [messages, loading, userRole, onFinderMessagesRendered]);
 
   // Check if we should prompt the finder for contact info
   useEffect(() => {

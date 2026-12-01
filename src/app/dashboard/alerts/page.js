@@ -1,40 +1,57 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { createClient } from '@/lib/supabase/client';
-import Link from 'next/link';
+import { useDashboardNotifications } from '../DashboardNotifications';
 
 export default function AlertsPage() {
   const [scans, setScans] = useState([]);
   const [loading, setLoading] = useState(true);
-  const supabase = createClient();
+  const supabase = useMemo(() => createClient(), []);
+  const { notifyScansMarkedRead, lastScanInsertAt } = useDashboardNotifications();
 
-  useEffect(() => {
-    loadAlerts();
-  }, []);
-
-  async function loadAlerts() {
+  const loadAlerts = useCallback(async () => {
     const { data: { user } } = await supabase.auth.getUser();
     if (!user) return;
 
     // We only pull scans for tags that belong to the user.
     // Thanks to RLS on scan_events, querying all scans automatically
     // filters them down to only the ones belonging to the user's tags!
-    const { data, error } = await supabase
+    const { data } = await supabase
       .from('scan_events')
       .select('*, tags(id, assigned_to, type, qr_code)')
       .order('created_at', { ascending: false });
 
     if (data) {
       setScans(data);
-      // Mark all as read silently in the background
+      // Mark unread scans as read only while this tab is visible
       const unreadIds = data.filter(s => !s.is_read).map(s => s.id);
-      if (unreadIds.length > 0) {
-        supabase.from('scan_events').update({ is_read: true }).in('id', unreadIds).then();
+      if (unreadIds.length > 0 && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
+        const { error: updateErr } = await supabase
+          .from('scan_events')
+          .update({ is_read: true })
+          .in('id', unreadIds);
+        if (!updateErr) {
+          notifyScansMarkedRead();
+        }
       }
     }
     setLoading(false);
-  }
+  }, [supabase, notifyScansMarkedRead]);
+
+  useEffect(() => {
+    loadAlerts();
+  }, [loadAlerts, lastScanInsertAt]);
+
+  useEffect(() => {
+    const handleVisible = () => {
+      if (document.visibilityState === 'visible') {
+        loadAlerts();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisible);
+    return () => document.removeEventListener('visibilitychange', handleVisible);
+  }, [loadAlerts]);
 
   if (loading) {
     return (
@@ -88,21 +105,19 @@ export default function AlertsPage() {
                 </div>
               </div>
 
-              <div style={{ borderLeft: '1px solid #e8ecf1', paddingLeft: '24px', display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '160px' }}>
-                <Link href={`/dashboard/tags/${scan.tags?.id}/chat`} className="btn btn-orange" style={{ textAlign: 'center', padding: '10px' }}>
-                  Open Chat
-                </Link>
-                {scan.latitude && (
+              {scan.latitude && (
+                <div style={{ borderLeft: '1px solid #e8ecf1', paddingLeft: '24px', display: 'flex', flexDirection: 'column', gap: '12px', minWidth: '160px' }}>
                   <a 
                     href={`https://maps.google.com/?q=${scan.latitude},${scan.longitude}`} 
                     target="_blank" 
+                    rel="noopener noreferrer"
                     className="btn btn-outline" 
                     style={{ textAlign: 'center', padding: '10px', fontSize: '0.8rem' }}
                   >
                     View on Map
                   </a>
-                )}
-              </div>
+                </div>
+              )}
             </div>
           ))}
         </div>

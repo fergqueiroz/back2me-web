@@ -61,9 +61,9 @@ async function main() {
   // =========================================================================
   console.log('── Suite 1: Static SQL Security & Schema Parity Checks ──');
 
-  await test('STATIC-SQL', 'Contains all 14 tables, 37 PK/UQ/FK, 20 CHECK, 15 indexes, 7 functions/RPCs, 5 triggers, 14 RLS', () => {
+  await test('STATIC-SQL', 'Contains all 15 tables, 39 PK/UQ/FK, 21 CHECK, 16 indexes, 10 functions/RPCs, 5 triggers, 15 RLS', () => {
     const tables = [...bootstrapSql.matchAll(/CREATE TABLE public\.(\w+)\s*\(/g)].map((m) => m[1]);
-    assert.equal(tables.length, 14, `Expected 14 tables, got ${tables.length}`);
+    assert.equal(tables.length, 15, `Expected 15 tables, got ${tables.length}`);
     const pk = (bootstrapSql.match(/PRIMARY KEY \(/g) || []).length;
     const uq = (bootstrapSql.match(/UNIQUE \(/g) || []).length;
     const fk = (bootstrapSql.match(/FOREIGN KEY \(/g) || []).length;
@@ -75,13 +75,13 @@ async function main() {
     const pubPols = (bootstrapSql.match(/ON public\.\w+ FOR /g) || []).length;
     const stgPols = (bootstrapSql.match(/ON storage\.objects FOR /g) || []).length;
 
-    assert.equal(pk + uq + fk, 37, `Expected 37 PK/UQ/FK, got ${pk + uq + fk}`);
-    assert.equal(ck, 20, `Expected 20 CHECK constraints, got ${ck}`);
-    assert.equal(idx, 15, `Expected 15 indexes, got ${idx}`);
-    assert.equal(fns, 7, `Expected 7 custom functions/RPCs, got ${fns}`);
+    assert.equal(pk + uq + fk, 39, `Expected 39 PK/UQ/FK, got ${pk + uq + fk}`);
+    assert.equal(ck, 21, `Expected 21 CHECK constraints, got ${ck}`);
+    assert.equal(idx, 16, `Expected 16 indexes, got ${idx}`);
+    assert.equal(fns, 10, `Expected 10 custom functions/RPCs, got ${fns}`);
     assert.equal(trgs, 5, `Expected 5 custom triggers, got ${trgs}`);
-    assert.equal(rls, 14, `Expected 14 RLS-enabled tables, got ${rls}`);
-    assert.equal(pubPols, 21, `Expected 21 public RLS policies, got ${pubPols}`);
+    assert.equal(rls, 15, `Expected 15 RLS-enabled tables, got ${rls}`);
+    assert.equal(pubPols, 22, `Expected 22 public RLS policies, got ${pubPols}`);
     assert.equal(stgPols, 4, `Expected 4 storage.objects owner-scoped policies, got ${stgPols}`);
   });
 

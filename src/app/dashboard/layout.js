@@ -1,50 +1,36 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { useRouter, usePathname } from 'next/navigation';
 import Link from 'next/link';
+import {
+  DashboardNotificationsProvider,
+  useDashboardNotifications,
+} from './DashboardNotifications';
 import './dashboard.css';
 
-export default function DashboardLayout({ children }) {
-  const [user, setUser] = useState(null);
-  const [profile, setProfile] = useState(null);
+function DashboardShell({ profile, onLogout, children }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const router = useRouter();
   const pathname = usePathname();
-  const supabase = createClient();
-
-  useEffect(() => {
-    const getUser = async () => {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user) {
-        setUser(user);
-        const { data } = await supabase
-          .from('profiles')
-          .select('*')
-          .eq('id', user.id)
-          .single();
-        if (data) setProfile(data);
-      }
-    };
-    getUser();
-  }, []);
-
-  const handleLogout = async () => {
-    await supabase.auth.signOut();
-    router.push('/');
-  };
+  const {
+    unreadChatCount,
+    unreadScanCount,
+    soundMuted,
+    toggleSoundMuted,
+  } = useDashboardNotifications();
 
   const isActiveSubscriber = profile?.plan_status === 'active' && !!profile?.subscription_id;
+  const totalUnread = unreadChatCount + unreadScanCount;
 
   const navItems = [
-    { href: '/dashboard', label: 'Dashboard', icon: '🏠' },
-    { href: '/dashboard/tags', label: 'My Tags', icon: '🏷️' },
-    { href: isActiveSubscriber ? '/dashboard/order' : '/#pricing', label: 'Order Hardware', icon: '🛒' },
-    { href: '/dashboard/alerts', label: 'Scan Alerts', icon: '🔔' },
-    { href: '/dashboard/chat', label: 'Inbox (Chats)', icon: '💬' },
-    { href: '/dashboard/subscription', label: 'My Plan', icon: '💳' },
-    { href: '/dashboard/profile', label: 'Profile', icon: '👤' },
+    { href: '/dashboard', label: 'Dashboard', icon: '🏠', badge: 0 },
+    { href: '/dashboard/tags', label: 'My Tags', icon: '🏷️', badge: 0 },
+    { href: isActiveSubscriber ? '/dashboard/order' : '/#pricing', label: 'Order Hardware', icon: '🛒', badge: 0 },
+    { href: '/dashboard/alerts', label: 'Scan Alerts', icon: '🔔', badge: unreadScanCount, badgeKind: 'scan' },
+    { href: '/dashboard/chat', label: 'Inbox (Chats)', icon: '💬', badge: unreadChatCount, badgeKind: 'chat' },
+    { href: '/dashboard/subscription', label: 'My Plan', icon: '💳', badge: 0 },
+    { href: '/dashboard/profile', label: 'Profile', icon: '👤', badge: 0 },
   ];
 
   const isActive = (href) => {
@@ -85,6 +71,14 @@ export default function DashboardLayout({ children }) {
             >
               <span className="dash-nav-icon">{item.icon}</span>
               <span className="dash-nav-label">{item.label}</span>
+              {item.badge > 0 && (
+                <span
+                  className={`dash-nav-badge ${item.badgeKind === 'scan' ? 'dash-nav-badge-scan' : 'dash-nav-badge-chat'}`}
+                  aria-label={`${item.badge} unread ${item.label}`}
+                >
+                  {item.badge > 99 ? '99+' : item.badge}
+                </span>
+              )}
             </Link>
           ))}
           {profile && ['admin', 'support'].includes(profile.role) && (
@@ -110,7 +104,7 @@ export default function DashboardLayout({ children }) {
               <span className="dash-user-plan">{profile?.plan || 'starter'} plan</span>
             </div>
           </div>
-          <button className="dash-logout-btn" onClick={handleLogout}>
+          <button className="dash-logout-btn" onClick={onLogout}>
             Sign Out
           </button>
         </div>
@@ -119,10 +113,29 @@ export default function DashboardLayout({ children }) {
       {/* Main content */}
       <main className="dash-main">
         <header className="dash-topbar">
-          <button className="dash-menu-btn" onClick={() => setSidebarOpen(true)}>
+          <button
+            className="dash-menu-btn"
+            onClick={() => setSidebarOpen(true)}
+            aria-label={totalUnread > 0 ? `Open menu (${totalUnread} unread alerts)` : 'Open menu'}
+          >
             ☰
+            {totalUnread > 0 && (
+              <span className="dash-menu-badge" aria-hidden="true">
+                {totalUnread > 99 ? '99+' : totalUnread}
+              </span>
+            )}
           </button>
           <div className="dash-topbar-right">
+            <button
+              type="button"
+              className={`dash-sound-btn ${soundMuted ? 'muted' : ''}`}
+              onClick={toggleSoundMuted}
+              title={soundMuted ? 'Notification sounds muted — click to unmute' : 'Notification sounds enabled — click to mute'}
+              aria-pressed={soundMuted}
+            >
+              <span aria-hidden="true">{soundMuted ? '🔕' : '🔔'}</span>
+              <span className="dash-sound-label">{soundMuted ? 'Muted' : 'Sound On'}</span>
+            </button>
             <span className="dash-greeting">
               {profile?.name ? `Welcome, ${profile.name.split(' ')[0]}` : ''}
             </span>
@@ -133,5 +146,41 @@ export default function DashboardLayout({ children }) {
         </div>
       </main>
     </div>
+  );
+}
+
+export default function DashboardLayout({ children }) {
+  const [user, setUser] = useState(null);
+  const [profile, setProfile] = useState(null);
+  const router = useRouter();
+  const supabase = useMemo(() => createClient(), []);
+
+  useEffect(() => {
+    const getUser = async () => {
+      const { data: { user: authUser } } = await supabase.auth.getUser();
+      if (authUser) {
+        setUser(authUser);
+        const { data } = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('id', authUser.id)
+          .single();
+        if (data) setProfile(data);
+      }
+    };
+    getUser();
+  }, [supabase]);
+
+  const handleLogout = async () => {
+    await supabase.auth.signOut();
+    router.push('/');
+  };
+
+  return (
+    <DashboardNotificationsProvider user={user}>
+      <DashboardShell profile={profile} onLogout={handleLogout}>
+        {children}
+      </DashboardShell>
+    </DashboardNotificationsProvider>
   );
 }

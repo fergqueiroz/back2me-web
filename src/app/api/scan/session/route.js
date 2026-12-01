@@ -1,6 +1,7 @@
-import { NextResponse } from 'next/server';
+import { NextResponse, after } from 'next/server';
 import { cookies } from 'next/headers';
 import { createAdminClient } from '@/lib/supabase/server';
+import { sendOwnerScanAlertEmail } from '@/lib/email-service';
 import {
   FINDER_COOKIE_NAME,
   isUuid,
@@ -48,8 +49,8 @@ export async function POST(request) {
     const adminSupabase = createAdminClient();
     const lookupByUuid = isUuid(rawIdentifier);
     const { data: tag, error: tagErr } = lookupByUuid
-      ? await adminSupabase.from('tags').select('id, qr_code, status').eq('id', rawIdentifier).maybeSingle()
-      : await adminSupabase.from('tags').select('id, qr_code, status').eq('qr_code', rawIdentifier).maybeSingle();
+      ? await adminSupabase.from('tags').select('id, qr_code, status, user_id, type').eq('id', rawIdentifier).maybeSingle()
+      : await adminSupabase.from('tags').select('id, qr_code, status, user_id, type').eq('qr_code', rawIdentifier).maybeSingle();
 
     if (tagErr || !tag) {
       recordQrScanMiss(ip, rawIdentifier);
@@ -79,12 +80,33 @@ export async function POST(request) {
         ? body.longitude
         : null;
 
-      await adminSupabase.from('scan_events').insert({
-        tag_id: tag.id,
-        finder_session_id: nextPayload.sid,
-        latitude: lat,
-        longitude: lng,
-      });
+      const { data: insertedScan } = await adminSupabase
+        .from('scan_events')
+        .insert({
+          tag_id: tag.id,
+          finder_session_id: nextPayload.sid,
+          latitude: lat,
+          longitude: lng,
+        })
+        .select('id, created_at')
+        .single();
+
+      if (insertedScan?.id && tag.user_id) {
+        after(async () => {
+          try {
+            await sendOwnerScanAlertEmail({
+              scanId: insertedScan.id,
+              tagId: tag.id,
+              tagType: tag.type,
+              ownerUserId: tag.user_id,
+              finderSessionId: nextPayload.sid,
+              scannedAt: insertedScan.created_at,
+            });
+          } catch (notifyErr) {
+            console.error('[scan/session] Post-response scan email error:', notifyErr?.message);
+          }
+        });
+      }
     }
 
     const response = NextResponse.json({
