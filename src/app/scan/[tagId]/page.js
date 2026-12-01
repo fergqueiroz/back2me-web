@@ -149,9 +149,6 @@ export default async function ScanPage({ params }) {
         <div className="radar-sweep-light"></div>
       </div>
 
-      {/* Client Component purely for tracking the scan event (GPS, IP) and generating a finder token */}
-      <ScanClientHandler tagId={tag.id} />
-
       <div className="scan-container">
         
         <div className="scan-header">
@@ -197,6 +194,9 @@ export default async function ScanPage({ params }) {
             <p>{tag.medical_info}</p>
           </div>
         )}
+
+        {/* Immediate Scan Alert + Explicit Optional Location Consent */}
+        <ScanClientHandler tagId={tag.id} />
 
         {/* Actions */}
         <div className="scan-actions">

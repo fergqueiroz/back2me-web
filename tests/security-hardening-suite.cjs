@@ -61,9 +61,9 @@ async function main() {
   // =========================================================================
   console.log('── Suite 1: Static SQL Security & Schema Parity Checks ──');
 
-  await test('STATIC-SQL', 'Contains all 15 tables, 39 PK/UQ/FK, 21 CHECK, 16 indexes, 10 functions/RPCs, 5 triggers, 15 RLS', () => {
+  await test('STATIC-SQL', 'Contains all 16 tables, 42 PK/UQ/FK, 24 CHECK, 19 indexes, 12 functions/RPCs, 6 triggers, 16 RLS', () => {
     const tables = [...bootstrapSql.matchAll(/CREATE TABLE public\.(\w+)\s*\(/g)].map((m) => m[1]);
-    assert.equal(tables.length, 15, `Expected 15 tables, got ${tables.length}`);
+    assert.equal(tables.length, 16, `Expected 16 tables, got ${tables.length}`);
     const pk = (bootstrapSql.match(/PRIMARY KEY \(/g) || []).length;
     const uq = (bootstrapSql.match(/UNIQUE \(/g) || []).length;
     const fk = (bootstrapSql.match(/FOREIGN KEY \(/g) || []).length;
@@ -75,13 +75,13 @@ async function main() {
     const pubPols = (bootstrapSql.match(/ON public\.\w+ FOR /g) || []).length;
     const stgPols = (bootstrapSql.match(/ON storage\.objects FOR /g) || []).length;
 
-    assert.equal(pk + uq + fk, 39, `Expected 39 PK/UQ/FK, got ${pk + uq + fk}`);
-    assert.equal(ck, 21, `Expected 21 CHECK constraints, got ${ck}`);
-    assert.equal(idx, 16, `Expected 16 indexes, got ${idx}`);
-    assert.equal(fns, 10, `Expected 10 custom functions/RPCs, got ${fns}`);
-    assert.equal(trgs, 5, `Expected 5 custom triggers, got ${trgs}`);
-    assert.equal(rls, 15, `Expected 15 RLS-enabled tables, got ${rls}`);
-    assert.equal(pubPols, 22, `Expected 22 public RLS policies, got ${pubPols}`);
+    assert.equal(pk + uq + fk, 42, `Expected 42 PK/UQ/FK, got ${pk + uq + fk}`);
+    assert.equal(ck, 24, `Expected 24 CHECK constraints, got ${ck}`);
+    assert.equal(idx, 19, `Expected 19 indexes, got ${idx}`);
+    assert.equal(fns, 12, `Expected 12 custom functions/RPCs, got ${fns}`);
+    assert.equal(trgs, 6, `Expected 6 custom triggers, got ${trgs}`);
+    assert.equal(rls, 16, `Expected 16 RLS-enabled tables, got ${rls}`);
+    assert.equal(pubPols, 21, `Expected 21 public RLS policies, got ${pubPols}`);
     assert.equal(stgPols, 4, `Expected 4 storage.objects owner-scoped policies, got ${stgPols}`);
   });
 
@@ -162,7 +162,13 @@ async function main() {
     assert.ok(bootstrapSql.includes('trg_enforce_permanent_tag_deactivation'), 'Permanent tag deactivation trigger must be preserved');
     assert.ok(!bootstrapSql.includes('CREATE POLICY "Owners update shipments"'), 'Legacy Owners update shipments policy must be removed');
     assert.ok(!/GRANT\s+[^;]*UPDATE[^;]*ON\s+TABLE\s+public\.shipments\s+TO\s+authenticated/i.test(bootstrapSql), 'authenticated must not have UPDATE on shipments');
-    assert.ok(bootstrapSql.includes('GRANT UPDATE (is_read) ON TABLE public.scan_events TO authenticated;'), 'scan_events UPDATE must be limited to is_read');
+    assert.ok(!/GRANT\s+[^;]*ON\s+TABLE\s+public\.scan_events\s+TO\s+(?:anon|authenticated)/i.test(bootstrapSql), 'scan_events must have ZERO direct grants for anon/authenticated');
+    assert.ok(bootstrapSql.includes('GRANT SELECT ON TABLE public.owner_scan_alerts TO authenticated;'), 'owner_scan_alerts must be SELECT-only for authenticated');
+    assert.ok(!/GRANT\s+[^;]*(?:INSERT|UPDATE|DELETE)[^;]*ON\s+TABLE\s+public\.owner_scan_alerts\s+TO\s+authenticated/i.test(bootstrapSql), 'owner_scan_alerts must not grant writes to authenticated');
+    assert.ok(bootstrapSql.includes('CREATE OR REPLACE FUNCTION public.mark_owner_scans_read(p_scan_ids uuid[])'), 'mark_owner_scans_read RPC must be present');
+    assert.ok(bootstrapSql.includes('CREATE TRIGGER trg_sync_owner_scan_alert'), 'trg_sync_owner_scan_alert trigger must be present');
+    assert.ok(bootstrapSql.includes('ALTER PUBLICATION supabase_realtime ADD TABLE public.owner_scan_alerts;'), 'supabase_realtime must publish owner_scan_alerts');
+    assert.ok(!bootstrapSql.includes('ALTER PUBLICATION supabase_realtime ADD TABLE public.scan_events;'), 'supabase_realtime must NOT publish raw scan_events');
   });
 
   await test('STATIC-SQL', 'Zero production identifiers, zero real QR codes, zero secrets, and read-only verify SQL', () => {

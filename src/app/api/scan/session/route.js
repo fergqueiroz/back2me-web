@@ -6,6 +6,7 @@ import {
   FINDER_COOKIE_NAME,
   isUuid,
   verifyFinderSession,
+  isFinderAuthorizedForTag,
   createFinderSessionPayload,
   signFinderSession,
   buildFinderCookieOptions,
@@ -71,41 +72,86 @@ export async function POST(request) {
     const nextPayload = createFinderSessionPayload(existingSession, tag.id);
     const signedToken = signFinderSession(nextPayload);
 
-    // Record scan event server-side when requested (default true on initial scan)
+    // Record scan event immediately WITHOUT any geographic location or IP geolocation.
+    // Coordinates may ONLY be attached afterward via POST /api/scan/location after
+    // explicit Finder consent for this scan session.
+    //
+    // Reload-safe reuse: if the client sends `reuseScanId` after a browser reload,
+    // we NEVER trust client storage alone — we verify server-side that:
+    //   1. The HMAC-signed HttpOnly Finder cookie is valid and authorized for this tag, AND
+    //   2. `scan_events` has a row matching (id = reuseScanId, tag_id = tag.id,
+    //      finder_session_id = existingSession.sid).
+    // Only when proven on the server do we reuse that scan without inserting a duplicate.
+    let scanId = null;
+    let locationConsentStatus = 'pending';
+    let locationConsentAt = null;
+    let reused = false;
+
     if (body.recordScan !== false) {
-      const lat = typeof body.latitude === 'number' && Number.isFinite(body.latitude) && body.latitude >= -90 && body.latitude <= 90
-        ? body.latitude
-        : null;
-      const lng = typeof body.longitude === 'number' && Number.isFinite(body.longitude) && body.longitude >= -180 && body.longitude <= 180
-        ? body.longitude
-        : null;
+      const requestedReuseScanId =
+        typeof body.reuseScanId === 'string' ? body.reuseScanId.trim() : '';
 
-      const { data: insertedScan } = await adminSupabase
-        .from('scan_events')
-        .insert({
-          tag_id: tag.id,
-          finder_session_id: nextPayload.sid,
-          latitude: lat,
-          longitude: lng,
-        })
-        .select('id, created_at')
-        .single();
+      if (
+        isUuid(requestedReuseScanId) &&
+        existingSession &&
+        isFinderAuthorizedForTag(existingSession, tag.id)
+      ) {
+        const reuseRes = await adminSupabase
+          .from('scan_events')
+          .select('id, tag_id, finder_session_id, location_consent_status, location_consent_at')
+          .eq('id', requestedReuseScanId)
+          .eq('tag_id', tag.id)
+          .eq('finder_session_id', existingSession.sid)
+          .maybeSingle();
 
-      if (insertedScan?.id && tag.user_id) {
-        after(async () => {
-          try {
-            await sendOwnerScanAlertEmail({
-              scanId: insertedScan.id,
-              tagId: tag.id,
-              tagType: tag.type,
-              ownerUserId: tag.user_id,
-              finderSessionId: nextPayload.sid,
-              scannedAt: insertedScan.created_at,
-            });
-          } catch (notifyErr) {
-            console.error('[scan/session] Post-response scan email error:', notifyErr?.message);
-          }
-        });
+        if (!reuseRes.error && reuseRes.data?.id) {
+          scanId = reuseRes.data.id;
+          locationConsentStatus = reuseRes.data.location_consent_status || 'pending';
+          locationConsentAt = reuseRes.data.location_consent_at || null;
+          reused = true;
+        }
+      }
+
+      if (!reused) {
+        const insertRes = await adminSupabase
+          .from('scan_events')
+          .insert({
+            tag_id: tag.id,
+            finder_session_id: nextPayload.sid,
+            latitude: null,
+            longitude: null,
+            location_consent_status: 'pending',
+            location_consent_at: null,
+          })
+          .select('id, created_at, location_consent_status, location_consent_at')
+          .single();
+
+        if (insertRes.error) {
+          console.error('[scan/session] Failed to insert scan_events row:', insertRes.error.message);
+          return NextResponse.json({ error: 'Failed to record scan event.' }, { status: 500 });
+        }
+
+        const insertedScan = insertRes.data || null;
+        scanId = insertedScan?.id || null;
+        locationConsentStatus = insertedScan?.location_consent_status || 'pending';
+        locationConsentAt = insertedScan?.location_consent_at || null;
+
+        if (insertedScan?.id && tag.user_id) {
+          after(async () => {
+            try {
+              await sendOwnerScanAlertEmail({
+                scanId: insertedScan.id,
+                tagId: tag.id,
+                tagType: tag.type,
+                ownerUserId: tag.user_id,
+                finderSessionId: nextPayload.sid,
+                scannedAt: insertedScan.created_at,
+              });
+            } catch (notifyErr) {
+              console.error('[scan/session] Post-response scan email error:', notifyErr?.message);
+            }
+          });
+        }
       }
     }
 
@@ -114,6 +160,10 @@ export async function POST(request) {
       authorized: true,
       tagId: tag.id,
       status: tag.status,
+      scanId,
+      locationConsentStatus,
+      locationConsentAt,
+      reused,
     });
 
     response.cookies.set(FINDER_COOKIE_NAME, signedToken, buildFinderCookieOptions());

@@ -40,6 +40,7 @@ const DashboardNotificationsContext = createContext({
   clearPendingChatSessionId: () => {},
   openChatSessionFromNotification: () => {},
   lastScanInsertAt: 0,
+  lastScanUpdateAt: 0,
 });
 
 export function useDashboardNotifications() {
@@ -107,6 +108,7 @@ export function DashboardNotificationsProvider({ user, children }) {
   const [toasts, setToasts] = useState([]);
   const [pendingChatSessionId, setPendingChatSessionId] = useState(null);
   const [lastScanInsertAt, setLastScanInsertAt] = useState(0);
+  const [lastScanUpdateAt, setLastScanUpdateAt] = useState(0);
 
   const tabIdRef = useRef(`tab_${Math.random().toString(36).slice(2, 10)}`);
   const pathnameRef = useRef(pathname);
@@ -284,7 +286,7 @@ export function DashboardNotificationsProvider({ user, children }) {
           .in('tag_id', tagIds)
           .eq('sender_type', 'finder'),
         supabase
-          .from('scan_events')
+          .from('owner_scan_alerts')
           .select('id', { count: 'exact', head: true })
           .in('tag_id', tagIds)
           .eq('is_read', false),
@@ -439,7 +441,7 @@ export function DashboardNotificationsProvider({ user, children }) {
       )
       .on(
         'postgres_changes',
-        { event: 'INSERT', schema: 'public', table: 'scan_events' },
+        { event: 'INSERT', schema: 'public', table: 'owner_scan_alerts' },
         (payload) => {
           const scan = payload?.new;
           if (!scan) return;
@@ -468,8 +470,12 @@ export function DashboardNotificationsProvider({ user, children }) {
       )
       .on(
         'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'scan_events' },
+        { event: 'UPDATE', schema: 'public', table: 'owner_scan_alerts' },
         () => {
+          // Updating an existing owner_scan_alerts projection row (e.g., attaching
+          // voluntary consented location or marking is_read) refreshes Scan Alerts
+          // in-place without firing a duplicate toast, sound, or unread notification.
+          setLastScanUpdateAt(Date.now());
           scheduleReconcile();
         }
       )
@@ -609,6 +615,7 @@ export function DashboardNotificationsProvider({ user, children }) {
       clearPendingChatSessionId,
       openChatSessionFromNotification,
       lastScanInsertAt,
+      lastScanUpdateAt,
     }),
     [
       unreadChatCount,
@@ -626,6 +633,7 @@ export function DashboardNotificationsProvider({ user, children }) {
       clearPendingChatSessionId,
       openChatSessionFromNotification,
       lastScanInsertAt,
+      lastScanUpdateAt,
     ]
   );
 

@@ -547,7 +547,10 @@ async function main() {
     assert.ok(!alertsPage.includes('Open Chat'), 'Open Chat button must be removed from Scan Alerts');
     assert.ok(!alertsPage.includes('/dashboard/tags/'), 'Broken /dashboard/tags/.../chat link must be removed');
     assert.ok(alertsPage.includes('View on Map'), 'View on Map button must be preserved');
-    assert.ok(alertsPage.includes('is_read: true'), 'Unread scan marking must be preserved');
+    assert.ok(
+      alertsPage.includes("rpc('mark_owner_scans_read'") && alertsPage.includes('notifyScansMarkedRead'),
+      'Unread scan marking via mark_owner_scans_read RPC must be preserved'
+    );
   });
 
   await test('SQL-MIGRATION-HARDENING', 'Additive SQL migration preserves RLS, enforces service_role-only RPCs, monotonic GREATEST watermark, and atomic ON CONFLICT cooldown', () => {

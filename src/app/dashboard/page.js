@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { createClient } from '@/lib/supabase/client';
+import { canDisplayScanLocation } from '@/lib/scan-location-consent';
 import Link from 'next/link';
 
 export default function DashboardPage() {
@@ -34,10 +35,10 @@ export default function DashboardPage() {
         .eq('user_id', user.id)
         .order('activated_at', { ascending: false });
 
-      // Load recent scans (last 10)
+      // Load recent scans (last 10) strictly from the consent-safe owner_scan_alerts projection
       const { data: scansData } = await supabase
-        .from('scan_events')
-        .select('*, tags(assigned_to, type, qr_code)')
+        .from('owner_scan_alerts')
+        .select('id, tag_id, latitude, longitude, is_read, location_consent_status, location_consent_at, created_at, tags(assigned_to, type, qr_code)')
         .in('tag_id', (tagsData || []).map(t => t.id))
         .order('created_at', { ascending: false })
         .limit(10);
@@ -269,8 +270,7 @@ export default function DashboardPage() {
                 <div className="dash-activity-body">
                   <span className="dash-activity-text">
                     <strong>{scan.tags?.assigned_to || 'Tag'}</strong> was scanned
-                    {scan.city && ` in ${scan.city}`}
-                    {scan.country && `, ${scan.country}`}
+                    {canDisplayScanLocation(scan) && ' · Location shared'}
                   </span>
                   <span className="dash-activity-time">{timeSince(scan.created_at)}</span>
                 </div>

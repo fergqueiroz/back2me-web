@@ -58,7 +58,7 @@ export default function PrivacyPage() {
 
           <h3 style={s.h3}>From finders (people who scan a tag)</h3>
           <ul style={s.ul}>
-            <li style={s.li}>The scan event itself (timestamp, tag ID, approximate geolocation if the browser grants permission)</li>
+            <li style={s.li}>The scan event itself (timestamp and tag ID); geographic location is collected and shared with the owner only if you explicitly choose to share your location during that scan (or voluntarily share it in chat)</li>
             <li style={s.li}>Any message the finder voluntarily sends through the recovery chat</li>
             <li style={s.li}>Shipping address if the finder initiates a Mail-It-Back return (used only to generate the label)</li>
           </ul>
@@ -70,7 +70,7 @@ export default function PrivacyPage() {
           <ul style={s.ul}>
             <li style={s.li}>Browser type, device type, IP address, referring URL</li>
             <li style={s.li}>Pages visited, time on site, click events (via analytics)</li>
-            <li style={s.li}>Cookies — see Section 7 below</li>
+            <li style={s.li}>Cookies — see Section 5 below</li>
           </ul>
 
           <hr style={s.divider} />

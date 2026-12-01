@@ -25,16 +25,17 @@
 --   5. Storage privacy (both `tag-photos` and `chat-photos` private with 5 MB /
 --      image MIME restrictions; zero public `storage.objects` SELECT policies;
 --      owner-folder-scoped `tag-photos` policies; authorized server media proxy).
---   6. Protected lifecycle & payment fields (column-level UPDATE + trigger on
---      `tags` for 6 editable fields on active tags only; revoked `UPDATE` on
---      `shipments` for authenticated users; `scan_events` UPDATE limited to
---      `is_read`).
+--   6. Protected lifecycle, payment & scan privacy fields (column-level UPDATE +
+--      trigger on `tags` for 6 editable fields on active tags only; revoked `UPDATE`
+--      on `shipments` for authenticated users; `scan_events` locked down completely
+--      from PUBLIC/anon/authenticated with consent-safe `owner_scan_alerts`
+--      projection + `mark_owner_scans_read` RPC).
 --
 -- Target Project Expectations (`back2me-development`):
 --   - Fresh empty Supabase PostgreSQL 17 project
 --   - Data API enabled
 --   - Automatic API access grants for new tables DISABLED (all grants explicit)
---   - Automatic RLS on new tables ENABLED (RLS explicitly enabled on all 14 tables)
+--   - Automatic RLS on new tables ENABLED (RLS explicitly enabled on all 16 tables)
 --
 -- IMPORTANT — MANUAL TARGET VERIFICATION REQUIRED BEFORE RUNNING:
 --   SQL-level limitation: Supabase SQL Editor always reports current_database()
@@ -75,7 +76,9 @@ BEGIN
        'inventory_skus',
        'marketing_sessions',
        'messages',
+       'notification_email_cooldowns',
        'orders',
+       'owner_scan_alerts',
        'payment_fulfillment_locks',
        'profiles',
        'scan_events',
@@ -225,7 +228,7 @@ CREATE TABLE public.emergency_contacts (
   CONSTRAINT emergency_contacts_tag_id_fkey FOREIGN KEY (tag_id) REFERENCES public.tags(id) ON DELETE CASCADE
 );
 
--- 2.5 scan_events
+-- 2.5 scan_events (server-side / service_role only; Owners read consent-safe owner_scan_alerts)
 CREATE TABLE public.scan_events (
   id uuid DEFAULT gen_random_uuid() NOT NULL,
   tag_id uuid NOT NULL,
@@ -235,9 +238,29 @@ CREATE TABLE public.scan_events (
   city text,
   country text,
   is_read boolean DEFAULT false,
+  location_consent_status text DEFAULT 'pending'::text NOT NULL,
+  location_consent_at timestamp with time zone,
   created_at timestamp with time zone DEFAULT now(),
   CONSTRAINT scan_events_pkey PRIMARY KEY (id),
-  CONSTRAINT scan_events_tag_id_fkey FOREIGN KEY (tag_id) REFERENCES public.tags(id) ON DELETE CASCADE
+  CONSTRAINT scan_events_tag_id_fkey FOREIGN KEY (tag_id) REFERENCES public.tags(id) ON DELETE CASCADE,
+  CONSTRAINT scan_events_location_consent_status_check CHECK ((location_consent_status = ANY (ARRAY['pending'::text, 'granted'::text, 'declined'::text, 'dismissed'::text, 'unavailable'::text])))
+);
+
+-- 2.5b owner_scan_alerts (consent-safe Owner projection table; coordinates NULL unless granted)
+CREATE TABLE public.owner_scan_alerts (
+  id uuid NOT NULL,
+  tag_id uuid NOT NULL,
+  latitude double precision,
+  longitude double precision,
+  is_read boolean DEFAULT false NOT NULL,
+  location_consent_status text DEFAULT 'pending'::text NOT NULL,
+  location_consent_at timestamp with time zone,
+  created_at timestamp with time zone DEFAULT now() NOT NULL,
+  CONSTRAINT owner_scan_alerts_pkey PRIMARY KEY (id),
+  CONSTRAINT owner_scan_alerts_id_fkey FOREIGN KEY (id) REFERENCES public.scan_events(id) ON DELETE CASCADE,
+  CONSTRAINT owner_scan_alerts_tag_id_fkey FOREIGN KEY (tag_id) REFERENCES public.tags(id) ON DELETE CASCADE,
+  CONSTRAINT owner_scan_alerts_location_consent_status_check CHECK ((location_consent_status = ANY (ARRAY['pending'::text, 'granted'::text, 'declined'::text, 'dismissed'::text, 'unavailable'::text]))),
+  CONSTRAINT owner_scan_alerts_consented_coords_check CHECK ((location_consent_status = 'granted'::text OR (latitude IS NULL AND longitude IS NULL)))
 );
 
 -- 2.6 chat_sessions
@@ -419,6 +442,9 @@ CREATE UNIQUE INDEX idx_orders_stripe_inv_unique ON public.orders USING btree (s
 CREATE UNIQUE INDEX idx_orders_stripe_payment_id ON public.orders USING btree (stripe_payment_id);
 CREATE UNIQUE INDEX idx_orders_stripe_pi_unique ON public.orders USING btree (stripe_payment_intent_id) WHERE (stripe_payment_intent_id IS NOT NULL);
 CREATE INDEX idx_orders_user_id ON public.orders USING btree (user_id);
+CREATE INDEX idx_owner_scan_alerts_created_at ON public.owner_scan_alerts USING btree (created_at DESC);
+CREATE INDEX idx_owner_scan_alerts_tag_id ON public.owner_scan_alerts USING btree (tag_id);
+CREATE INDEX idx_owner_scan_alerts_unread ON public.owner_scan_alerts USING btree (tag_id, is_read) WHERE (is_read = false);
 CREATE INDEX idx_payment_fulfillment_locks_status_expires ON public.payment_fulfillment_locks USING btree (status, lease_expires_at);
 CREATE INDEX idx_scan_events_created_at ON public.scan_events USING btree (created_at DESC);
 CREATE INDEX idx_scan_events_tag_id ON public.scan_events USING btree (tag_id);
@@ -836,8 +862,97 @@ BEGIN
 END;
 $function$;
 
+-- 4.11 Sync public.scan_events -> consent-safe public.owner_scan_alerts
+CREATE OR REPLACE FUNCTION public.sync_owner_scan_alert()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $function$
+DECLARE
+  v_has_granted_coords boolean := (
+    NEW.location_consent_status = 'granted'
+    AND NEW.latitude IS NOT NULL
+    AND NEW.longitude IS NOT NULL
+    AND NEW.latitude BETWEEN -90 AND 90
+    AND NEW.longitude BETWEEN -180 AND 180
+  );
+BEGIN
+  INSERT INTO public.owner_scan_alerts (
+    id,
+    tag_id,
+    latitude,
+    longitude,
+    is_read,
+    location_consent_status,
+    location_consent_at,
+    created_at
+  )
+  VALUES (
+    NEW.id,
+    NEW.tag_id,
+    CASE WHEN v_has_granted_coords THEN NEW.latitude ELSE NULL END,
+    CASE WHEN v_has_granted_coords THEN NEW.longitude ELSE NULL END,
+    COALESCE(NEW.is_read, false),
+    NEW.location_consent_status,
+    NEW.location_consent_at,
+    COALESCE(NEW.created_at, now())
+  )
+  ON CONFLICT (id) DO UPDATE SET
+    tag_id = EXCLUDED.tag_id,
+    latitude = EXCLUDED.latitude,
+    longitude = EXCLUDED.longitude,
+    is_read = EXCLUDED.is_read,
+    location_consent_status = EXCLUDED.location_consent_status,
+    location_consent_at = EXCLUDED.location_consent_at,
+    created_at = EXCLUDED.created_at;
+
+  RETURN NEW;
+END;
+$function$;
+
+CREATE TRIGGER trg_sync_owner_scan_alert
+  AFTER INSERT OR UPDATE ON public.scan_events
+  FOR EACH ROW
+  EXECUTE FUNCTION public.sync_owner_scan_alert();
+
+-- 4.12 Authenticated RPC for marking Owner scan alerts as read
+CREATE OR REPLACE FUNCTION public.mark_owner_scans_read(p_scan_ids uuid[])
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $function$
+DECLARE
+  v_uid uuid := auth.uid();
+  v_updated integer := 0;
+BEGIN
+  IF v_uid IS NULL THEN
+    RAISE EXCEPTION 'Authentication required' USING ERRCODE = '42501';
+  END IF;
+
+  IF p_scan_ids IS NULL OR COALESCE(array_length(p_scan_ids, 1), 0) = 0 THEN
+    RETURN 0;
+  END IF;
+
+  UPDATE public.scan_events se
+     SET is_read = true
+   WHERE se.id = ANY(p_scan_ids)
+     AND se.is_read IS DISTINCT FROM true
+     AND EXISTS (
+       SELECT 1
+         FROM public.tags t
+        WHERE t.id = se.tag_id
+          AND t.user_id = v_uid
+     );
+
+  GET DIAGNOSTICS v_updated = ROW_COUNT;
+  RETURN v_updated;
+END;
+$function$;
+
 -- =============================================================================
--- 5. ROW LEVEL SECURITY (ENABLED ON ALL 15 PUBLIC TABLES) & HARDENED POLICIES
+-- 5. ROW LEVEL SECURITY (ENABLED ON ALL 16 PUBLIC TABLES) & HARDENED POLICIES
 -- =============================================================================
 ALTER TABLE public.admin_audit_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.chat_sessions ENABLE ROW LEVEL SECURITY;
@@ -849,6 +964,7 @@ ALTER TABLE public.marketing_sessions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.messages ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.notification_email_cooldowns ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.owner_scan_alerts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.payment_fulfillment_locks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.scan_events ENABLE ROW LEVEL SECURITY;
@@ -881,15 +997,11 @@ CREATE POLICY "Owners manage contacts"
   USING ((tag_id IN (SELECT tags.id FROM public.tags WHERE (tags.user_id = auth.uid()))))
   WITH CHECK ((tag_id IN (SELECT tags.id FROM public.tags WHERE (tags.user_id = auth.uid()))));
 
--- 5.4 scan_events (owners read & mark is_read; finder inserts run server-side via /api/scan/session)
-CREATE POLICY "Owners read own scans"
-  ON public.scan_events FOR SELECT TO authenticated
-  USING ((tag_id IN (SELECT tags.id FROM public.tags WHERE (tags.user_id = auth.uid()))));
-
-CREATE POLICY "Owners update own scans"
-  ON public.scan_events FOR UPDATE TO authenticated
-  USING ((tag_id IN (SELECT tags.id FROM public.tags WHERE (tags.user_id = auth.uid()))))
-  WITH CHECK ((tag_id IN (SELECT tags.id FROM public.tags WHERE (tags.user_id = auth.uid()))));
+-- 5.4 scan_events (locked down: ZERO direct client policies; service_role & SECURITY DEFINER RPCs only)
+-- 5.4b owner_scan_alerts (consent-safe Owner read-only projection; read-marking runs via mark_owner_scans_read RPC)
+CREATE POLICY "Owners read own scan alerts"
+  ON public.owner_scan_alerts FOR SELECT TO authenticated
+  USING ((EXISTS (SELECT 1 FROM public.tags WHERE ((tags.id = owner_scan_alerts.tag_id) AND (tags.user_id = auth.uid())))));
 
 -- 5.5 chat_sessions (Option A: owner-only direct RLS; finder chat runs via server-authorized API)
 CREATE POLICY "Owners read own chat sessions"
@@ -1011,6 +1123,7 @@ REVOKE ALL ON TABLE
   public.messages,
   public.notification_email_cooldowns,
   public.orders,
+  public.owner_scan_alerts,
   public.payment_fulfillment_locks,
   public.profiles,
   public.scan_events,
@@ -1018,7 +1131,7 @@ REVOKE ALL ON TABLE
   public.tags
 FROM PUBLIC, anon, authenticated;
 
--- 6.3 service_role: full access to all 15 tables (server routes/actions/webhooks)
+-- 6.3 service_role: full access to all 16 tables (server routes/actions/webhooks)
 GRANT ALL ON TABLE
   public.admin_audit_logs,
   public.chat_sessions,
@@ -1030,6 +1143,7 @@ GRANT ALL ON TABLE
   public.messages,
   public.notification_email_cooldowns,
   public.orders,
+  public.owner_scan_alerts,
   public.payment_fulfillment_locks,
   public.profiles,
   public.scan_events,
@@ -1046,10 +1160,11 @@ GRANT INSERT (
   utm_medium,
   utm_campaign
 ) ON TABLE public.marketing_sessions TO anon;
--- Intentionally ZERO table grants for anon on all other 13 public tables:
---   profiles, tags, emergency_contacts, scan_events, chat_sessions, messages,
---   orders, shipments, inventory_skus, inventory_ledger,
---   admin_audit_logs, payment_fulfillment_locks, inquiries
+-- Intentionally ZERO table grants for anon on all other 15 public tables:
+--   profiles, tags, emergency_contacts, scan_events, owner_scan_alerts,
+--   chat_sessions, messages, notification_email_cooldowns, orders, shipments,
+--   inventory_skus, inventory_ledger, admin_audit_logs,
+--   payment_fulfillment_locks, inquiries
 
 -- 6.5 authenticated: strictly minimal & column-level privileges
 GRANT SELECT ON TABLE public.profiles TO authenticated;
@@ -1077,8 +1192,9 @@ GRANT UPDATE (
 
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.emergency_contacts TO authenticated;
 
-GRANT SELECT ON TABLE public.scan_events TO authenticated;
-GRANT UPDATE (is_read) ON TABLE public.scan_events TO authenticated;
+-- Consent-safe Owner scan projection (read-only); public.scan_events has ZERO
+-- table or column grants for PUBLIC, anon, or authenticated.
+GRANT SELECT ON TABLE public.owner_scan_alerts TO authenticated;
 
 GRANT SELECT ON TABLE public.chat_sessions TO authenticated;
 GRANT UPDATE (status, updated_at) ON TABLE public.chat_sessions TO authenticated;
@@ -1101,8 +1217,9 @@ GRANT INSERT (
   utm_medium,
   utm_campaign
 ) ON TABLE public.marketing_sessions TO authenticated;
--- Intentionally ZERO grants for authenticated on:
---   inventory_ledger, admin_audit_logs, payment_fulfillment_locks, inquiries
+-- Intentionally ZERO table or column grants for authenticated on:
+--   scan_events, notification_email_cooldowns, inventory_ledger,
+--   admin_audit_logs, payment_fulfillment_locks, inquiries
 
 -- 6.6 Function execution permissions
 REVOKE ALL ON FUNCTION public.handle_new_user() FROM PUBLIC, anon, authenticated;
@@ -1136,6 +1253,12 @@ GRANT EXECUTE ON FUNCTION public.claim_owner_notification_email(text, text, uuid
 REVOKE ALL ON FUNCTION public.release_owner_notification_email_claim(text, uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.release_owner_notification_email_claim(text, uuid) TO service_role;
 
+REVOKE ALL ON FUNCTION public.sync_owner_scan_alert() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.sync_owner_scan_alert() TO service_role;
+
+REVOKE ALL ON FUNCTION public.mark_owner_scans_read(uuid[]) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.mark_owner_scans_read(uuid[]) TO authenticated, service_role;
+
 -- =============================================================================
 -- 7. REALTIME PUBLICATION CONFIGURATION (OWNER-ONLY VIA RLS)
 -- =============================================================================
@@ -1156,9 +1279,9 @@ BEGIN
       FROM pg_publication_tables
      WHERE pubname = 'supabase_realtime'
        AND schemaname = 'public'
-       AND tablename = 'scan_events'
+       AND tablename = 'owner_scan_alerts'
   ) THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE public.scan_events;
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.owner_scan_alerts;
   END IF;
 
   IF NOT EXISTS (
