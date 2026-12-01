@@ -905,6 +905,10 @@
   border-left-color: var(--navy, #1a2744);
 }
 
+.dash-toast-location {
+  border-left-color: #16a34a;
+}
+
 .dash-toast-icon {
   font-size: 1.35rem;
   line-height: 1.2;
@@ -949,6 +953,10 @@
 
 .dash-toast-scan .dash-toast-cta {
   background: var(--navy, #1a2744);
+}
+
+.dash-toast-location .dash-toast-cta {
+  background: #16a34a;
 }
 
 .dash-toast-dismiss {

@@ -139,3 +139,68 @@ export function mapGeolocationErrorToDecision(geoError) {
   }
   return 'unavailable';
 }
+
+/**
+ * Returns the exact Owner Scan Alert presentation metadata for a persisted
+ * scan alert's location consent status.
+ */
+export function getScanLocationPresentation(scan) {
+  if (canDisplayScanLocation(scan)) {
+    return {
+      variant: 'granted',
+      label: 'Location shared',
+      supportingText: null,
+      showMapButton: true,
+    };
+  }
+
+  const status = typeof scan?.location_consent_status === 'string'
+    ? scan.location_consent_status.trim().toLowerCase()
+    : '';
+
+  if (status === 'pending') {
+    return {
+      variant: 'pending',
+      label: 'Location sharing pending',
+      supportingText: 'Waiting for the finder to share their location.',
+      showMapButton: false,
+    };
+  }
+
+  if (status === 'unavailable' || status === 'granted') {
+    return {
+      variant: 'unavailable',
+      label: 'Location unavailable.',
+      supportingText: null,
+      showMapButton: false,
+    };
+  }
+
+  return {
+    variant: 'declined',
+    label: 'Location not shared.',
+    supportingText: null,
+    showMapButton: false,
+  };
+}
+
+/**
+ * Pure transition guard for the real-time "Location received!" notification.
+ * Triggers ONLY on a genuine transition from `pending` to `granted` with valid
+ * finite coordinates and `is_read !== true` (never on mark-as-read updates,
+ * declined/dismissed/unavailable updates, reconnect replays, or already-notified scans).
+ */
+export function shouldNotifyLocationReceived({
+  previousStatus = null,
+  previousPayloadStatus = null,
+  nextScan = null,
+  alreadyNotified = false,
+} = {}) {
+  if (alreadyNotified) return false;
+  if (!nextScan || !nextScan.id) return false;
+  if (!canDisplayScanLocation(nextScan)) return false;
+  if (nextScan.is_read === true) return false;
+
+  const prior = previousStatus || previousPayloadStatus || null;
+  return prior === 'pending';
+}

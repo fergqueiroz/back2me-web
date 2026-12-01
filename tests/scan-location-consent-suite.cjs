@@ -661,6 +661,210 @@ async function main() {
     assert.equal(crossRes.status, 403);
   });
 
+  await test('CONSENT-PRESENTATION-AND-TRANSITION-GUARD', 'getScanLocationPresentation maps all 4 consent statuses and shouldNotifyLocationReceived fires ONLY on genuine pending->granted transitions', () => {
+    // 1. Presentation mapping across all persisted statuses
+    assert.deepEqual(
+      consentLib.getScanLocationPresentation({ location_consent_status: 'pending', latitude: null, longitude: null }),
+      {
+        variant: 'pending',
+        label: 'Location sharing pending',
+        supportingText: 'Waiting for the finder to share their location.',
+        showMapButton: false,
+      }
+    );
+    // Historical pending row with coordinates MUST still hide map button
+    assert.equal(
+      consentLib.getScanLocationPresentation({ location_consent_status: 'pending', latitude: 40.71, longitude: -74.0 }).showMapButton,
+      false
+    );
+    assert.deepEqual(
+      consentLib.getScanLocationPresentation({ location_consent_status: 'granted', latitude: 0, longitude: 0 }),
+      {
+        variant: 'granted',
+        label: 'Location shared',
+        supportingText: null,
+        showMapButton: true,
+      }
+    );
+    assert.deepEqual(
+      consentLib.getScanLocationPresentation({ location_consent_status: 'declined', latitude: null, longitude: null }),
+      {
+        variant: 'declined',
+        label: 'Location not shared.',
+        supportingText: null,
+        showMapButton: false,
+      }
+    );
+    assert.deepEqual(
+      consentLib.getScanLocationPresentation({ location_consent_status: 'dismissed', latitude: null, longitude: null }),
+      {
+        variant: 'declined',
+        label: 'Location not shared.',
+        supportingText: null,
+        showMapButton: false,
+      }
+    );
+    assert.deepEqual(
+      consentLib.getScanLocationPresentation({ location_consent_status: 'unavailable', latitude: null, longitude: null }),
+      {
+        variant: 'unavailable',
+        label: 'Location unavailable.',
+        supportingText: null,
+        showMapButton: false,
+      }
+    );
+    // Granted without valid coordinates -> unavailable, never View on Map
+    assert.equal(
+      consentLib.getScanLocationPresentation({ location_consent_status: 'granted', latitude: null, longitude: null }).label,
+      'Location unavailable.'
+    );
+
+    // 2. Real-time "Location received!" transition guard
+    const validGrantedScan = {
+      id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+      location_consent_status: 'granted',
+      latitude: 40.7128,
+      longitude: -74.006,
+      is_read: false,
+    };
+
+    // Genuine pending -> granted with valid coords & is_read=false -> TRUE
+    assert.equal(
+      consentLib.shouldNotifyLocationReceived({
+        previousStatus: 'pending',
+        nextScan: validGrantedScan,
+        alreadyNotified: false,
+      }),
+      true
+    );
+
+    // Duplicate / already notified across reconnects -> FALSE
+    assert.equal(
+      consentLib.shouldNotifyLocationReceived({
+        previousStatus: 'pending',
+        nextScan: validGrantedScan,
+        alreadyNotified: true,
+      }),
+      false
+    );
+
+    // Marking an already-granted scan as read (is_read: true) -> FALSE
+    assert.equal(
+      consentLib.shouldNotifyLocationReceived({
+        previousStatus: 'granted',
+        nextScan: { ...validGrantedScan, is_read: true },
+        alreadyNotified: false,
+      }),
+      false
+    );
+    assert.equal(
+      consentLib.shouldNotifyLocationReceived({
+        previousStatus: 'pending',
+        nextScan: { ...validGrantedScan, is_read: true },
+        alreadyNotified: false,
+      }),
+      false
+    );
+
+    // Unknown prior status (e.g., refresh/reconnect before state known) -> FALSE
+    assert.equal(
+      consentLib.shouldNotifyLocationReceived({
+        previousStatus: null,
+        previousPayloadStatus: null,
+        nextScan: validGrantedScan,
+        alreadyNotified: false,
+      }),
+      false
+    );
+
+    // Non-granted transitions (declined / dismissed / unavailable) -> FALSE
+    for (const status of ['declined', 'dismissed', 'unavailable']) {
+      assert.equal(
+        consentLib.shouldNotifyLocationReceived({
+          previousStatus: 'pending',
+          nextScan: { ...validGrantedScan, location_consent_status: status, latitude: null, longitude: null },
+          alreadyNotified: false,
+        }),
+        false
+      );
+    }
+
+    // Granted with invalid/missing coordinates -> FALSE
+    assert.equal(
+      consentLib.shouldNotifyLocationReceived({
+        previousStatus: 'pending',
+        nextScan: { ...validGrantedScan, latitude: null, longitude: null },
+        alreadyNotified: false,
+      }),
+      false
+    );
+  });
+
+  await test('LOCATION-RECEIVED-UNREAD-REALERT', 'Granting location marks an already-read scan unread again without double-counting unread alerts or creating duplicate scans/emails; decline/dismiss/unavailable preserve is_read', async () => {
+    activeCookieToken = finderAToken;
+
+    // 1. Scan Alert already read by Owner -> Finder grants location -> re-marked unread in DB & owner_scan_alerts
+    const s1 = await sessionRoute.POST(makeReq({ identifier: TAG_ID, recordScan: true }));
+    const readScanId = s1.body.scanId;
+    while (afterCallbacks.length) await afterCallbacks.shift()();
+    // Simulate Owner having already read the scan alert
+    db.scans.get(readScanId).is_read = true;
+    db.ownerScanAlerts.get(readScanId).is_read = true;
+
+    const emailCountBefore = sentEmails.length;
+    const scanCountBefore = db.scans.size;
+
+    const grantReadRes = await locationRoute.POST(
+      makeReq({
+        scanId: readScanId,
+        tagId: TAG_ID,
+        decision: 'granted',
+        latitude: 37.7749,
+        longitude: -122.4194,
+      })
+    );
+    assert.equal(grantReadRes.status, 200);
+    assert.equal(db.scans.get(readScanId).is_read, false, 'Already-read scan must be marked unread when location is granted');
+    assert.equal(db.ownerScanAlerts.get(readScanId).is_read, false, 'owner_scan_alerts projection must sync is_read=false');
+    assert.equal(db.scans.size, scanCountBefore, 'Must NOT create a second scan event');
+    assert.equal(sentEmails.length, emailCountBefore, 'Must NOT send an additional email');
+
+    // 2. Scan Alert already unread -> Finder grants location -> stays single unread row (never double-incremented)
+    const s2 = await sessionRoute.POST(makeReq({ identifier: TAG_ID, recordScan: true }));
+    const unreadScanId = s2.body.scanId;
+    while (afterCallbacks.length) await afterCallbacks.shift()();
+    const unreadCountBeforeGrant = [...db.ownerScanAlerts.values()].filter((r) => !r.is_read).length;
+
+    const grantUnreadRes = await locationRoute.POST(
+      makeReq({
+        scanId: unreadScanId,
+        tagId: TAG_ID,
+        decision: 'granted',
+        latitude: 51.5074,
+        longitude: -0.1278,
+      })
+    );
+    assert.equal(grantUnreadRes.status, 200);
+    const unreadCountAfterGrant = [...db.ownerScanAlerts.values()].filter((r) => !r.is_read).length;
+    assert.equal(unreadCountAfterGrant, unreadCountBeforeGrant, 'Already-unread scan must NOT increment unread badge twice');
+
+    // 3. Already-read scan -> Finder declines / dismisses / unavailable -> stays read (NOT re-marked unread)
+    for (const nonGrant of ['declined', 'dismissed', 'unavailable']) {
+      const sn = await sessionRoute.POST(makeReq({ identifier: TAG_ID, recordScan: true }));
+      const nonGrantId = sn.body.scanId;
+      while (afterCallbacks.length) await afterCallbacks.shift()();
+      db.scans.get(nonGrantId).is_read = true;
+      db.ownerScanAlerts.get(nonGrantId).is_read = true;
+
+      const res = await locationRoute.POST(
+        makeReq({ scanId: nonGrantId, tagId: TAG_ID, decision: nonGrant })
+      );
+      assert.equal(res.status, 200);
+      assert.equal(db.scans.get(nonGrantId).is_read, true, `${nonGrant} must NOT re-unread an already-read scan`);
+      assert.equal(db.ownerScanAlerts.get(nonGrantId).is_read, true);
+    }
+  });
+
   // ── 3. Static Contracts: Client, Owner UI, Realtime, Privacy Policy & SQL ──
   console.log('\n── 3. Client, Owner UI, Realtime, Privacy Policy & SQL Contracts ──');
 
@@ -684,7 +888,7 @@ async function main() {
     assert.ok(chatWindow.includes('handleSendLocation'), 'Manual chat location sharing must remain intact');
   });
 
-  await test('OWNER-ISOLATION-AND-PRIVACY-POLICY', 'Owner UI & Realtime strictly use owner_scan_alerts + canDisplayScanLocation + mark_owner_scans_read; Privacy Policy updated', () => {
+  await test('OWNER-ISOLATION-AND-PRIVACY-POLICY', 'Owner UI & Realtime strictly use owner_scan_alerts, guarded Location received! alerts, consent status UI, and mark_owner_scans_read; Privacy Policy updated', () => {
     const dashNotif = fs.readFileSync(path.join(ROOT, 'src/app/dashboard/DashboardNotifications.js'), 'utf8');
     const alertsPage = fs.readFileSync(path.join(ROOT, 'src/app/dashboard/alerts/page.js'), 'utf8');
     const dashPage = fs.readFileSync(path.join(ROOT, 'src/app/dashboard/page.js'), 'utf8');
@@ -697,15 +901,21 @@ async function main() {
 
     // Owner code reads & subscribes to consent-safe owner_scan_alerts
     assert.ok(dashNotif.includes("table: 'owner_scan_alerts'"));
-    const updateBlock = dashNotif.match(/event:\s*'UPDATE',\s*schema:\s*'public',\s*table:\s*'owner_scan_alerts'[\s\S]*?\}\s*\)/);
+    const updateBlock = dashNotif.match(/event:\s*'UPDATE',\s*schema:\s*'public',\s*table:\s*'owner_scan_alerts'[\s\S]*?\}\s*\)\s*\n\s*\.on\(/);
     assert.ok(updateBlock);
-    assert.ok(!updateBlock[0].includes('pushToast'), 'owner_scan_alerts UPDATE must never push duplicate toast');
-    assert.ok(!updateBlock[0].includes('playNotificationSound'), 'owner_scan_alerts UPDATE must never play duplicate sound');
+    assert.ok(updateBlock[0].includes('shouldNotifyLocationReceived'), 'Location received alert must be strictly guarded by shouldNotifyLocationReceived');
+    assert.ok(updateBlock[0].includes('claimMultiTabAlertLock'), 'Location received alert must deduplicate across tabs/reconnects/refreshes');
+    assert.ok(updateBlock[0].includes("title: 'Location received!'"), 'Toast title must be Location received!');
+    assert.ok(updateBlock[0].includes("playNotificationSound('location')"), 'Must play location chime respecting mute preference');
+    assert.ok(updateBlock[0].includes('tagLabel'), 'Must include tag display name in notification');
     assert.ok(updateBlock[0].includes('setLastScanUpdateAt'));
 
-    assert.ok(alertsPage.includes('canDisplayScanLocation'));
+    assert.ok(alertsPage.includes('getScanLocationPresentation'));
     assert.ok(alertsPage.includes("rpc('mark_owner_scans_read'"));
-    assert.ok(alertsPage.includes('Location not shared.'));
+    assert.ok(alertsPage.includes('PendingClockIcon') && alertsPage.includes('#d97706'), 'Pending status must render amber clock icon');
+    assert.ok(alertsPage.includes('SharedLocationIcon') && alertsPage.includes('#16a34a'), 'Granted status must render green location icon');
+    assert.ok(alertsPage.includes('loadAlerts({ markRead: false })'), 'Live scan UPDATE must not immediately swallow newly unread location');
+    assert.ok(alertsPage.includes('heldLocationUnreadIdsRef'), 'Must hold live location unread state until viewed/clicked');
     assert.ok(!alertsPage.includes('scan.city'), 'AlertsPage must not display unconsented city');
     assert.ok(!dashPage.includes('scan.city'), 'DashboardPage must not display unconsented city');
 

@@ -125,6 +125,10 @@ export async function POST(request) {
       longitude: decision === 'granted' ? longitude : null,
       location_consent_status: decision,
       location_consent_at: consentAt,
+      // When a Finder genuinely shares location (pending -> granted), mark the
+      // existing Scan Alert unread again so the Owner does not miss the newly
+      // available coordinates (if already unread, remains false without double-counting).
+      ...(decision === 'granted' ? { is_read: false } : {}),
     };
 
     // ATOMIC conditional UPDATE: guarantees concurrent requests cannot overwrite a

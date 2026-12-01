@@ -17,6 +17,7 @@ import {
   shouldAdvanceDisplayedWatermark,
   formatGenericTagType,
 } from '@/lib/owner-notifications';
+import { shouldNotifyLocationReceived } from '@/lib/scan-location-consent';
 
 const SOUND_MUTE_STORAGE_KEY = 'b2m_notif_sound_muted';
 const BROADCAST_CHANNEL_NAME = 'b2m_owner_notifications';
@@ -41,6 +42,7 @@ const DashboardNotificationsContext = createContext({
   openChatSessionFromNotification: () => {},
   lastScanInsertAt: 0,
   lastScanUpdateAt: 0,
+  lastLocationReceivedScanId: null,
 });
 
 export function useDashboardNotifications() {
@@ -61,7 +63,7 @@ function readStoredMutePreference() {
  * claim so two open Dashboard tabs both reconcile unread counts without playing
  * overlapping double chimes for the exact same event.
  */
-function claimMultiTabAlertLock(eventKey, tabId) {
+function claimMultiTabAlertLock(eventKey, tabId, lockWindowMs = 10000) {
   if (typeof window === 'undefined' || !eventKey) return true;
   try {
     const storageKey = `${TAB_EVENT_LOCK_PREFIX}${eventKey}`;
@@ -70,19 +72,24 @@ function claimMultiTabAlertLock(eventKey, tabId) {
 
     if (existing) {
       const parsed = JSON.parse(existing);
-      if (parsed && parsed.tabId !== tabId && now - parsed.ts < 10000) {
+      const effectiveTtl = parsed?.ttl || lockWindowMs;
+      if (parsed && parsed.tabId !== tabId && now - parsed.ts < effectiveTtl) {
         return false;
       }
     }
 
-    window.localStorage.setItem(storageKey, JSON.stringify({ tabId, ts: now }));
+    window.localStorage.setItem(
+      storageKey,
+      JSON.stringify({ tabId, ts: now, ttl: lockWindowMs })
+    );
     // Prune stale event lock keys lazily
     for (let i = 0; i < window.localStorage.length; i += 1) {
       const k = window.localStorage.key(i);
       if (k && k.startsWith(TAB_EVENT_LOCK_PREFIX) && k !== storageKey) {
         try {
           const val = JSON.parse(window.localStorage.getItem(k) || '{}');
-          if (!val.ts || now - val.ts > 60000) {
+          const pruneAfter = Math.max(60000, Number(val.ttl) || 60000);
+          if (!val.ts || now - val.ts > pruneAfter) {
             window.localStorage.removeItem(k);
           }
         } catch {
@@ -109,6 +116,7 @@ export function DashboardNotificationsProvider({ user, children }) {
   const [pendingChatSessionId, setPendingChatSessionId] = useState(null);
   const [lastScanInsertAt, setLastScanInsertAt] = useState(0);
   const [lastScanUpdateAt, setLastScanUpdateAt] = useState(0);
+  const [lastLocationReceivedScanId, setLastLocationReceivedScanId] = useState(null);
 
   const tabIdRef = useRef(`tab_${Math.random().toString(36).slice(2, 10)}`);
   const pathnameRef = useRef(pathname);
@@ -118,6 +126,7 @@ export function DashboardNotificationsProvider({ user, children }) {
   const ownedTagsRef = useRef(new Map());
   const sessionWatermarksRef = useRef(new Map());
   const sessionKeyToIdRef = useRef(new Map());
+  const scanConsentStatusRef = useRef(new Map());
   const activeThreadRef = useRef(null); // { id, tag_id, finder_session_id }
   const inFlightReadsRef = useRef(new Set());
   const seenEventIdsRef = useRef(new Set());
@@ -195,6 +204,11 @@ export function DashboardNotificationsProvider({ user, children }) {
         playTone(880, 0, 0.14, 'triangle', 0.11);
         playTone(1108.73, 0.15, 0.14, 'triangle', 0.11);
         playTone(880, 0.31, 0.18, 'triangle', 0.1);
+      } else if (kind === 'location') {
+        // Distinct bright ascending location-received chime (G5 -> B5 -> D6)
+        playTone(783.99, 0, 0.13, 'sine', 0.12);
+        playTone(987.77, 0.12, 0.13, 'sine', 0.12);
+        playTone(1174.66, 0.24, 0.22, 'sine', 0.13);
       } else {
         // Distinct warm two-tone chat chime (C6 -> E6)
         playTone(587.33, 0, 0.16, 'sine', 0.13);
@@ -271,11 +285,12 @@ export function DashboardNotificationsProvider({ user, children }) {
         setUnreadScanCount(0);
         sessionWatermarksRef.current = new Map();
         sessionKeyToIdRef.current = new Map();
+        scanConsentStatusRef.current = new Map();
         return;
       }
 
-      // 2. Fetch sessions (including persistent owner_last_read_at), Finder messages, and unread scan count
-      const [sessionsRes, messagesRes, unreadScansRes] = await Promise.all([
+      // 2. Fetch sessions (including persistent owner_last_read_at), Finder messages, and scan alerts
+      const [sessionsRes, messagesRes, scanAlertsRes] = await Promise.all([
         supabase
           .from('chat_sessions')
           .select('id, tag_id, finder_session_id, status, owner_last_read_at, updated_at')
@@ -287,9 +302,8 @@ export function DashboardNotificationsProvider({ user, children }) {
           .eq('sender_type', 'finder'),
         supabase
           .from('owner_scan_alerts')
-          .select('id', { count: 'exact', head: true })
-          .in('tag_id', tagIds)
-          .eq('is_read', false),
+          .select('id, is_read, location_consent_status')
+          .in('tag_id', tagIds),
       ]);
 
       // Fallback gracefully if the additive DB migration has not been applied yet
@@ -320,8 +334,15 @@ export function DashboardNotificationsProvider({ user, children }) {
         setUnreadBySession(bySession);
       }
 
-      if (!unreadScansRes.error && typeof unreadScansRes.count === 'number') {
-        setUnreadScanCount(unreadScansRes.count);
+      if (!scanAlertsRes.error && Array.isArray(scanAlertsRes.data)) {
+        const nextScanStatuses = new Map();
+        let unreadScans = 0;
+        for (const row of scanAlertsRes.data) {
+          nextScanStatuses.set(row.id, row.location_consent_status || 'pending');
+          if (!row.is_read) unreadScans += 1;
+        }
+        scanConsentStatusRef.current = nextScanStatuses;
+        setUnreadScanCount(unreadScans);
       }
     } catch (err) {
       console.error('[DashboardNotifications] Reconcile error:', err);
@@ -445,6 +466,7 @@ export function DashboardNotificationsProvider({ user, children }) {
         (payload) => {
           const scan = payload?.new;
           if (!scan) return;
+          scanConsentStatusRef.current.set(scan.id, scan.location_consent_status || 'pending');
           if (seenEventIdsRef.current.has(`scan:${scan.id}`)) return;
           seenEventIdsRef.current.add(`scan:${scan.id}`);
 
@@ -471,12 +493,53 @@ export function DashboardNotificationsProvider({ user, children }) {
       .on(
         'postgres_changes',
         { event: 'UPDATE', schema: 'public', table: 'owner_scan_alerts' },
-        () => {
-          // Updating an existing owner_scan_alerts projection row (e.g., attaching
-          // voluntary consented location or marking is_read) refreshes Scan Alerts
-          // in-place without firing a duplicate toast, sound, or unread notification.
+        (payload) => {
+          const scan = payload?.new;
+          const previousStatus = scan?.id
+            ? scanConsentStatusRef.current.get(scan.id) || null
+            : null;
+          if (scan?.id && scan?.location_consent_status) {
+            scanConsentStatusRef.current.set(scan.id, scan.location_consent_status);
+          }
+
+          // Always refresh Scan Alerts in-place and reconcile persisted unread counts.
           setLastScanUpdateAt(Date.now());
           scheduleReconcile();
+
+          // Only notify on a genuine transition from `pending` -> `granted` with valid
+          // coordinates (never on declined/dismissed/unavailable or mark-as-read updates).
+          const alreadyNotified = Boolean(
+            scan?.id && seenEventIdsRef.current.has(`scan_loc:${scan.id}`)
+          );
+          const shouldNotify = shouldNotifyLocationReceived({
+            previousStatus,
+            previousPayloadStatus: payload?.old?.location_consent_status || null,
+            nextScan: scan,
+            alreadyNotified,
+          });
+
+          if (shouldNotify) {
+            seenEventIdsRef.current.add(`scan_loc:${scan.id}`);
+            setLastLocationReceivedScanId(scan.id);
+
+            const wonLocationLock = claimMultiTabAlertLock(
+              `scan_loc_${scan.id}`,
+              tabIdRef.current,
+              24 * 60 * 60 * 1000
+            );
+            if (wonLocationLock) {
+              const tag = ownedTagsRef.current.get(scan.tag_id);
+              const tagLabel = tag?.assigned_to || formatGenericTagType(tag?.type);
+              playNotificationSound('location');
+              pushToast({
+                id: `scan_loc_${scan.id}`,
+                kind: 'location',
+                title: 'Location received!',
+                body: `Location shared for ${tagLabel}.`,
+                actionLabel: 'View Scan Alerts',
+              });
+            }
+          }
         }
       )
       .on(
@@ -576,8 +639,12 @@ export function DashboardNotificationsProvider({ user, children }) {
     [reconcileNotifications, postCrossTab]
   );
 
-  const notifyScansMarkedRead = useCallback(() => {
-    setUnreadScanCount(0);
+  const notifyScansMarkedRead = useCallback((markedCount) => {
+    if (typeof markedCount === 'number' && markedCount > 0) {
+      setUnreadScanCount((prev) => Math.max(0, prev - markedCount));
+    } else {
+      setUnreadScanCount(0);
+    }
     scheduleReconcile();
     postCrossTab({ type: 'reconcile' });
   }, [scheduleReconcile, postCrossTab]);
@@ -616,6 +683,7 @@ export function DashboardNotificationsProvider({ user, children }) {
       openChatSessionFromNotification,
       lastScanInsertAt,
       lastScanUpdateAt,
+      lastLocationReceivedScanId,
     }),
     [
       unreadChatCount,
@@ -634,6 +702,7 @@ export function DashboardNotificationsProvider({ user, children }) {
       openChatSessionFromNotification,
       lastScanInsertAt,
       lastScanUpdateAt,
+      lastLocationReceivedScanId,
     ]
   );
 
@@ -650,11 +719,22 @@ export function DashboardNotificationsProvider({ user, children }) {
           {toasts.map((toast) => (
             <div
               key={toast.id}
-              className={`dash-toast ${toast.kind === 'scan' ? 'dash-toast-scan' : 'dash-toast-chat'}`}
+              className={`dash-toast ${
+                toast.kind === 'location'
+                  ? 'dash-toast-location'
+                  : toast.kind === 'scan'
+                    ? 'dash-toast-scan'
+                    : 'dash-toast-chat'
+              }`}
               role="status"
             >
               <div className="dash-toast-icon" aria-hidden="true">
-                {toast.kind === 'scan' ? '📡' : '💬'}
+                {toast.kind === 'location' ? (
+                  <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#16a34a" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
+                    <circle cx="12" cy="10" r="3" />
+                  </svg>
+                ) : toast.kind === 'scan' ? '📡' : '💬'}
               </div>
               <div className="dash-toast-content">
                 <div className="dash-toast-title">{toast.title}</div>
@@ -665,7 +745,7 @@ export function DashboardNotificationsProvider({ user, children }) {
                     className="dash-toast-cta"
                     onClick={() => {
                       dismissToast(toast.id);
-                      if (toast.kind === 'scan') {
+                      if (toast.kind === 'scan' || toast.kind === 'location') {
                         router.push('/dashboard/alerts');
                       } else {
                         openChatSessionFromNotification(toast.sessionId);
