@@ -1,18 +1,20 @@
 import { createClient } from '@/lib/supabase/server';
+import { headers } from 'next/headers';
 import { notFound } from 'next/navigation';
 import ScanClientHandler from '@/app/components/scan/ScanClientHandler';
 import TwilioVoiceButton from '@/app/components/scan/TwilioVoiceButton';
 import MailItBackWrapper from '@/app/components/scan/MailItBackWrapper';
 import Link from 'next/link';
+import { signTagPhotoToken } from '@/lib/finder-session';
+import { getClientIp, checkQrScanAllowed, recordQrScanMiss } from '@/lib/rate-limit';
 import './scan.css';
 
 export async function generateMetadata({ params }) {
   const { tagId } = await params;
   const supabase = await createClient();
-  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tagId);
-  const { data: tag } = isUuid 
-    ? await supabase.from('tags').select('assigned_to, type, status').eq('id', tagId).single()
-    : await supabase.from('tags').select('assigned_to, type, status').eq('qr_code', tagId).single();
+  const { data: tag } = await supabase
+    .rpc('get_public_tag_scan', { p_identifier: tagId })
+    .maybeSingle();
 
   if (!tag || tag.status !== 'active') {
     return { title: 'Tag Not Found | Back2Me Global' };
@@ -26,20 +28,30 @@ export async function generateMetadata({ params }) {
 
 export default async function ScanPage({ params }) {
   const { tagId } = await params;
+  const reqHeaders = await headers();
+  const clientIp = getClientIp(reqHeaders);
+
+  const scanGate = checkQrScanAllowed(clientIp);
+  if (!scanGate.allowed) {
+    return (
+      <div className="scan-public-page">
+        <div className="scan-container text-center">
+          <h2>Too many scan requests</h2>
+          <p>Please wait a moment before scanning again.</p>
+        </div>
+      </div>
+    );
+  }
+
   const supabase = await createClient();
 
-  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(tagId);
-  const selectFields = `
-    id, qr_code, type, color, assigned_to, category, owner_message, medical_info, status, photo_url,
-    profiles (name, avatar_url)
-  `;
-
-  // 1. Fetch tag by UUID or QR Code String
-  const { data: tag, error } = isUuid
-    ? await supabase.from('tags').select(selectFields).eq('id', tagId).single()
-    : await supabase.from('tags').select(selectFields).eq('qr_code', tagId).single();
+  // 1. Narrow single-tag RPC lookup (never exposes raw phone, user_id, order_id, or non-active personal data)
+  const { data: tag, error } = await supabase
+    .rpc('get_public_tag_scan', { p_identifier: tagId })
+    .maybeSingle();
 
   if (error || !tag) {
+    recordQrScanMiss(clientIp, tagId);
     notFound();
   }
 
@@ -78,7 +90,16 @@ export default async function ScanPage({ params }) {
     );
   }
 
-  const ownerName = tag.profiles?.name?.split(' ')[0] || 'The Owner';
+  const ownerName = tag.owner_first_name || 'The Owner';
+  let tagPhotoSrc = null;
+  if (tag.has_photo) {
+    try {
+      const shortToken = signTagPhotoToken(tag.id);
+      tagPhotoSrc = `/api/media/tag-photo?tagId=${encodeURIComponent(tag.id)}&st=${encodeURIComponent(shortToken)}`;
+    } catch {
+      tagPhotoSrc = `/api/media/tag-photo?tagId=${encodeURIComponent(tag.id)}`;
+    }
+  }
 
   return (
     <div className="scan-public-page" style={{ position: 'relative', overflow: 'hidden', minHeight: '100vh' }}>
@@ -144,8 +165,8 @@ export default async function ScanPage({ params }) {
         {/* Identity Card */}
         <div className="scan-card scan-identity-card" style={{ border: '2px solid rgba(255, 96, 0, 0.2)', boxShadow: '0 12px 32px rgba(26, 39, 68, 0.08)', background: 'linear-gradient(180deg, #fff 0%, #fafbfc 100%)' }}>
           <div className="scan-photo">
-            {tag.photo_url ? (
-              <img src={tag.photo_url} alt={tag.assigned_to} />
+            {tagPhotoSrc ? (
+              <img src={tagPhotoSrc} alt={tag.assigned_to} />
             ) : (
               <div className="scan-photo-placeholder">📷</div>
             )}

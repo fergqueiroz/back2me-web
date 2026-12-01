@@ -14,22 +14,6 @@ const checkoutFailures = new Map();
 const FAILURE_WINDOW_MS = 60 * 60 * 1000; // 1 hour
 const FAILURE_ALERT_THRESHOLD = 3;
 
-async function sendAdminSMS(message) {
-  if (process.env.ADMIN_PHONE_NUMBER && process.env.TWILIO_PHONE_NUMBER) {
-    try {
-      const twilio = (await import("twilio")).default;
-      const client = twilio(process.env.TWILIO_ACCOUNT_SID, process.env.TWILIO_AUTH_TOKEN);
-      await client.messages.create({
-        body: message,
-        from: process.env.TWILIO_PHONE_NUMBER,
-        to: process.env.ADMIN_PHONE_NUMBER,
-      });
-    } catch {
-      // Never block checkout on alerting error
-    }
-  }
-}
-
 export async function POST(request) {
   let attemptEmail = null;
 
@@ -448,9 +432,10 @@ export async function POST(request) {
 
       if (record.count >= FAILURE_ALERT_THRESHOLD) {
         checkoutFailures.delete(attemptEmail);
-        await sendAdminSMS(
-          `⚠️ Repeated failed checkout attempts\nEmail: ${attemptEmail}\nFailures in last hour: ${record.count}\nLast error: ${err.message}`
-        ).catch(() => {});
+        console.warn("[Checkout][Monitoring] Repeated failed checkout attempts detected", {
+          failuresInWindow: record.count,
+          lastError: err.message,
+        });
       }
     }
 

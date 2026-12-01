@@ -61,7 +61,7 @@ export default function TagDetailPage() {
       photo_url: data.photo_url || '',
       phone: data.phone || ''
     });
-    setPhotoPreview(data.photo_url || null);
+    setPhotoPreview(data.photo_url ? `/api/media/tag-photo?tagId=${encodeURIComponent(data.id)}` : null);
     setLoading(false);
   }
 
@@ -76,6 +76,11 @@ export default function TagDetailPage() {
 
     if (file.size > 5 * 1024 * 1024) {
       setError('Photo must be less than 5MB');
+      return;
+    }
+
+    if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(file.type)) {
+      setError('Only JPEG, PNG, WebP, and GIF images are supported.');
       return;
     }
 
@@ -133,25 +138,32 @@ export default function TagDetailPage() {
     try {
       let finalPhotoUrl = formData.photo_url;
 
-      // Upload new photo if selected
+      // Upload new photo if selected (owner-folder-scoped inside private `tag-photos` bucket)
       if (photoFile) {
-        const fileExt = photoFile.name.split('.').pop();
-        const fileName = `${tag.id}_${Date.now()}.${fileExt}`;
-        const filePath = `${fileName}`;
+        const { data: { user } } = await supabase.auth.getUser();
+        if (!user) throw new Error('You must be signed in to upload a photo.');
+
+        const mimeExtMap = {
+          'image/jpeg': 'jpg',
+          'image/png': 'png',
+          'image/webp': 'webp',
+          'image/gif': 'gif',
+        };
+        const fileExt = mimeExtMap[photoFile.type] || 'jpg';
+        const randomId = (typeof crypto !== 'undefined' && crypto.randomUUID)
+          ? crypto.randomUUID()
+          : `${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+        const filePath = `${user.id}/${randomId}.${fileExt}`;
 
         const { error: uploadError } = await supabase.storage
           .from('tag-photos')
-          .upload(filePath, photoFile);
+          .upload(filePath, photoFile, { contentType: photoFile.type, upsert: false });
 
         if (uploadError) {
           throw new Error('Failed to upload photo: ' + uploadError.message);
         }
 
-        const { data: publicUrlData } = supabase.storage
-          .from('tag-photos')
-          .getPublicUrl(filePath);
-
-        finalPhotoUrl = publicUrlData.publicUrl;
+        finalPhotoUrl = `/api/media/tag-photo?tagId=${encodeURIComponent(tag.id)}&p=${encodeURIComponent(filePath)}`;
       }
 
       const updateData = {

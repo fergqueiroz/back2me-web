@@ -1,4 +1,4 @@
-import { createAdminClient } from '@/lib/supabase/server';
+import { createClient, createAdminClient } from '@/lib/supabase/server';
 import { NextResponse } from 'next/server';
 import EasyPostClient from '@easypost/api';
 
@@ -14,6 +14,13 @@ export async function POST(request) {
       return NextResponse.json({ error: 'Missing shipmentId' }, { status: 400 });
     }
 
+    // Authenticate owner before exposing shipping rates or finder address data
+    const userSupabase = await createClient();
+    const { data: { user }, error: authErr } = await userSupabase.auth.getUser();
+    if (authErr || !user) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
     const adminSupabase = createAdminClient();
 
     // 1. Fetch Shipment and Owner Address
@@ -25,6 +32,14 @@ export async function POST(request) {
 
     if (shipErr || !shipment) {
       return NextResponse.json({ error: 'Shipment not found' }, { status: 404 });
+    }
+
+    if (shipment.owner_id !== user.id) {
+      return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+    }
+
+    if (shipment.status !== 'awaiting_owner_payment') {
+      return NextResponse.json({ error: 'Shipment is no longer awaiting payment' }, { status: 400 });
     }
 
     // 2. Determine destination: Owner's home OR a pickup location

@@ -19,61 +19,94 @@ export default function ChatWindow({ tagId, scanId, userRole, finderSessionId, o
   const supabase = createClient();
 
   useEffect(() => {
-    if (!tagId || !finderSessionId) return;
-    
-    // 1. Initialize or Load Chat Session Status
-    const initSession = async () => {
+    if (!tagId) return;
+
+    // ── OPTION A: Server-authorized Finder Chat with 3-second polling ──
+    if (userRole === 'finder') {
+      let active = true;
+
+      const fetchFinderThread = async (isInitial = false) => {
+        try {
+          const res = await fetch(`/api/chat/finder?tagId=${encodeURIComponent(tagId)}`, {
+            method: 'GET',
+            credentials: 'same-origin',
+            cache: 'no-store',
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!active) return;
+
+          if (res.ok) {
+            setSessionStatus(data.sessionStatus || 'active');
+            setMessages((prev) => {
+              const next = Array.isArray(data.messages) ? data.messages : [];
+              if (next.length > prev.length) {
+                scrollToBottom();
+              }
+              return next;
+            });
+          } else if (data.tagStatus === 'deactivated' || data.tagStatus === 'inactive') {
+            setSessionStatus('closed');
+          }
+        } catch (err) {
+          console.error('Failed to poll finder chat:', err);
+        } finally {
+          if (active && isInitial) {
+            setLoading(false);
+            scrollToBottom();
+          }
+        }
+      };
+
+      fetchFinderThread(true);
+      const pollId = setInterval(() => {
+        fetchFinderThread(false);
+      }, 3000);
+
+      return () => {
+        active = false;
+        clearInterval(pollId);
+      };
+    }
+
+    // ── AUTHENTICATED OWNER: Native Supabase Realtime (owner-only RLS) ──
+    if (!finderSessionId) return;
+
+    const initOwnerSession = async () => {
       const { data } = await supabase
         .from('chat_sessions')
         .select('status')
         .eq('tag_id', tagId)
         .eq('finder_session_id', finderSessionId)
         .single();
-      
+
       if (data) {
         setSessionStatus(data.status);
-      } else if (userRole === 'finder') {
-        // Create session
-        try {
-          await supabase.from('chat_sessions').insert({
-            tag_id: tagId,
-            finder_session_id: finderSessionId,
-            status: 'active'
-          });
-        } catch (e) {
-          // ignore unique constraint
-        }
       }
     };
-    initSession();
+    initOwnerSession();
 
-    // 2. Load initial messages
-    let query = supabase.from('messages').select('*').eq('tag_id', tagId).order('created_at', { ascending: true });
-    
-    if (userRole === 'finder') {
-      query = query.eq('finder_session_id', finderSessionId);
-    } else if (userRole === 'owner' && finderSessionId) {
-      query = query.eq('finder_session_id', finderSessionId);
-    }
-    
+    const query = supabase
+      .from('messages')
+      .select('*')
+      .eq('tag_id', tagId)
+      .eq('finder_session_id', finderSessionId)
+      .order('created_at', { ascending: true });
+
     query.then(({ data }) => {
       if (data) setMessages(data);
       setLoading(false);
       scrollToBottom();
     });
 
-    // 3. Subscribe to realtime messages
-    const channelName = userRole === 'owner' ? `chat:tag_${tagId}_f_${finderSessionId}` : `chat:finder_${finderSessionId}`;
-    
+    const channelName = `chat:tag_${tagId}_f_${finderSessionId}`;
     const channel = supabase.channel(channelName)
-      .on('postgres_changes', { 
-        event: 'INSERT', 
-        schema: 'public', 
+      .on('postgres_changes', {
+        event: 'INSERT',
+        schema: 'public',
         table: 'messages',
-        filter: userRole === 'finder' ? `finder_session_id=eq.${finderSessionId}` : `tag_id=eq.${tagId}`
+        filter: `tag_id=eq.${tagId}`
       }, (payload) => {
-        // If owner, ensure message matches current finder session
-        if (userRole === 'owner' && payload.new.finder_session_id !== finderSessionId) return;
+        if (payload.new.finder_session_id !== finderSessionId) return;
 
         setMessages(prev => {
           if (prev.some(m => m.id === payload.new.id)) return prev;
@@ -96,7 +129,7 @@ export default function ChatWindow({ tagId, scanId, userRole, finderSessionId, o
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [tagId, scanId, finderSessionId]);
+  }, [tagId, scanId, userRole, finderSessionId]);
 
   // Check if we should prompt the finder for contact info
   useEffect(() => {
@@ -125,23 +158,52 @@ export default function ChatWindow({ tagId, scanId, userRole, finderSessionId, o
     await handleSendText(textToSend);
   };
 
+  const sendMessageRecord = async (type, content) => {
+    if (userRole === 'finder') {
+      const res = await fetch('/api/chat/finder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
+        body: JSON.stringify({ tagId, scanId: scanId || null, type, content }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 403) setSessionStatus('closed');
+        return { data: null, error: new Error(data.error || 'Failed to send message') };
+      }
+      return { data: data.message, error: null };
+    }
+
+    const { data, error } = await supabase
+      .from('messages')
+      .insert({
+        tag_id: tagId,
+        scan_id: scanId || null,
+        sender_type: 'owner',
+        finder_session_id: finderSessionId,
+        type,
+        content,
+      })
+      .select()
+      .single();
+
+    return { data, error };
+  };
+
   const handleSendText = async (textStr) => {
-    const newMsg = {
+    const tempId = `temp_${Date.now()}`;
+    setMessages(prev => [...prev, {
+      id: tempId,
       tag_id: tagId,
       scan_id: scanId || null,
       sender_type: userRole,
-      finder_session_id: finderSessionId,
       type: 'text',
-      content: { text: textStr }
-    };
-
-    // Optimistically add
-    const tempId = `temp_${Date.now()}`;
-    setMessages(prev => [...prev, { ...newMsg, id: tempId, created_at: new Date().toISOString() }]);
+      content: { text: textStr },
+      created_at: new Date().toISOString()
+    }]);
     scrollToBottom();
 
-    // Send to DB
-    const { data, error } = await supabase.from('messages').insert(newMsg).select().single();
+    const { data, error } = await sendMessageRecord('text', { text: textStr });
     if (data) {
       setMessages(prev => prev.map(m => m.id === tempId ? data : m));
     } else {
@@ -153,21 +215,18 @@ export default function ChatWindow({ tagId, scanId, userRole, finderSessionId, o
   const handleSendLocation = () => {
     if (!navigator.geolocation) return;
     
-    // Optimistic loading
     setUploadingMedia(true);
     navigator.geolocation.getCurrentPosition(async (position) => {
-      const newMsg = {
-        tag_id: tagId,
-        scan_id: scanId || null,
-        sender_type: userRole,
-        finder_session_id: finderSessionId,
-        type: 'location',
-        content: { lat: position.coords.latitude, lng: position.coords.longitude }
-      };
-
-      await supabase.from('messages').insert(newMsg);
+      const { data } = await sendMessageRecord('location', {
+        lat: position.coords.latitude,
+        lng: position.coords.longitude,
+      });
+      if (data && userRole === 'finder') {
+        setMessages(prev => prev.some(m => m.id === data.id) ? prev : [...prev, data]);
+        scrollToBottom();
+      }
       setUploadingMedia(false);
-    }, (err) => {
+    }, () => {
       alert("Unable to retrieve location");
       setUploadingMedia(false);
     });
@@ -188,27 +247,25 @@ export default function ChatWindow({ tagId, scanId, userRole, finderSessionId, o
       const formData = new FormData();
       formData.append('file', file);
       formData.append('tagId', tagId);
-      formData.append('finderSessionId', finderSessionId);
+      if (userRole === 'owner' && finderSessionId) {
+        formData.append('finderSessionId', finderSessionId);
+      }
 
       const res = await fetch('/api/chat/upload', {
         method: 'POST',
+        credentials: 'same-origin',
         body: formData
       });
       const data = await res.json();
       
       if (!res.ok) throw new Error(data.error);
 
-      // Now create message
-      const newMsg = {
-        tag_id: tagId,
-        scan_id: scanId || null,
-        sender_type: userRole,
-        finder_session_id: finderSessionId,
-        type: 'photo',
-        content: { url: data.url }
-      };
-
-      await supabase.from('messages').insert(newMsg);
+      const { data: msgData, error: msgErr } = await sendMessageRecord('photo', { url: data.url });
+      if (msgErr) throw msgErr;
+      if (msgData && userRole === 'finder') {
+        setMessages(prev => prev.some(m => m.id === msgData.id) ? prev : [...prev, msgData]);
+        scrollToBottom();
+      }
     } catch (err) {
       alert(err.message || 'Error uploading photo');
     } finally {

@@ -1,6 +1,11 @@
 import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/server';
 import { NextResponse } from 'next/server';
+import {
+  extractTagPhotoStoragePath,
+  isTagPhotoPathOwnedBy,
+  buildTagPhotoProxyUrl,
+} from '@/lib/finder-session';
 
 export async function POST(request) {
   try {
@@ -66,6 +71,19 @@ export async function POST(request) {
       );
     }
 
+    // Validate optional photo path belongs strictly to the activating user
+    let safePhotoUrl = null;
+    if (photoUrl) {
+      const extractedPath = extractTagPhotoStoragePath(photoUrl);
+      if (!extractedPath || !isTagPhotoPathOwnedBy(extractedPath, user.id, { allowLegacyRootFile: false })) {
+        return NextResponse.json(
+          { error: 'Invalid photo reference. Please re-upload your tag photo.' },
+          { status: 400 }
+        );
+      }
+      safePhotoUrl = buildTagPhotoProxyUrl(tag.id, extractedPath);
+    }
+
     // 3. Activate the tag
     const { data: updatedTag, error: updateError } = await adminSupabase
       .from('tags')
@@ -76,7 +94,7 @@ export async function POST(request) {
         category: category || null,
         owner_message: ownerMessage || null,
         medical_info: medicalInfo || null,
-        photo_url: photoUrl || null,
+        photo_url: safePhotoUrl,
         phone: phone || null,
         activated_at: new Date().toISOString()
       })

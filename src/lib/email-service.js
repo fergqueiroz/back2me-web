@@ -5,10 +5,12 @@
 // - Strictly non-blocking: email errors are logged & persisted, never thrown to callers.
 
 import { createAdminClient } from './supabase/server';
+import { isCanonicalProductionEnv } from './app-env.js';
 import {
   buildAdminNewOrderEmail,
   buildCustomerOrderConfirmationEmail,
   buildCustomerOrderShippedEmail,
+  buildAdminInquiryNotificationEmail,
 } from './email-templates';
 
 const RESEND_API_URL = 'https://api.resend.com/emails';
@@ -21,16 +23,13 @@ export function getAdminOrderEmail() {
 }
 
 /**
- * Returns true whenever the runtime appears to be development, test, or Stripe Sandbox.
+ * Returns true whenever the runtime is development, staging, preview, or Stripe Sandbox.
+ * Fail-closed: enforces EMAIL_DEV_ALLOWLIST unless confirmed canonical production with live Stripe.
  */
 export function isDevelopmentOrSandboxEnv() {
-  const nodeEnv = (process.env.NODE_ENV || '').toLowerCase();
+  if (!isCanonicalProductionEnv()) return true;
   const stripeKey = process.env.STRIPE_SECRET_KEY || '';
-  const appUrl = (process.env.NEXT_PUBLIC_APP_URL || '').toLowerCase();
-
-  if (nodeEnv !== 'production') return true;
   if (stripeKey.startsWith('sk_test_')) return true;
-  if (appUrl.includes('localhost') || appUrl.includes('127.0.0.1')) return true;
   return false;
 }
 
@@ -99,13 +98,13 @@ async function hasAlreadySentEmail(supabase, targetId, idempotencyKey) {
   }
 }
 
-async function recordEmailAudit(supabase, { actorId, action, targetId, metadata }) {
+async function recordEmailAudit(supabase, { actorId, action, targetType = 'orders', targetId, metadata }) {
   if (!supabase) return;
   try {
     await supabase.from('admin_audit_logs').insert({
       admin_id: actorId || null,
       action,
-      target_type: 'orders',
+      target_type: targetType,
       target_id: targetId ? String(targetId) : null,
       metadata,
     });
@@ -122,6 +121,7 @@ export async function sendTransactionalEmail({
   emailType,
   orderId,
   orderNumber,
+  targetType = 'orders',
   to,
   replyTo = null,
   subject,
@@ -166,6 +166,7 @@ export async function sendTransactionalEmail({
       await recordEmailAudit(client, {
         actorId,
         action: 'EMAIL_NOTIFICATION_BLOCKED_DEV',
+        targetType,
         targetId: orderId,
         metadata: {
           ...baseMeta,
@@ -185,6 +186,7 @@ export async function sendTransactionalEmail({
       await recordEmailAudit(client, {
         actorId,
         action: 'EMAIL_NOTIFICATION_FAILED',
+        targetType,
         targetId: orderId,
         metadata: {
           ...baseMeta,
@@ -231,6 +233,7 @@ export async function sendTransactionalEmail({
       await recordEmailAudit(client, {
         actorId,
         action: 'EMAIL_NOTIFICATION_FAILED',
+        targetType,
         targetId: orderId,
         metadata: {
           ...baseMeta,
@@ -249,6 +252,7 @@ export async function sendTransactionalEmail({
     await recordEmailAudit(client, {
       actorId,
       action: 'EMAIL_NOTIFICATION_SENT',
+      targetType,
       targetId: orderId,
       metadata: {
         ...baseMeta,
@@ -265,6 +269,7 @@ export async function sendTransactionalEmail({
     await recordEmailAudit(client, {
       actorId,
       action: 'EMAIL_NOTIFICATION_FAILED',
+      targetType,
       targetId: orderId,
       metadata: {
         ...baseMeta,
@@ -360,5 +365,39 @@ export async function sendOrderShippedNotification(order, options = {}) {
   } catch (err) {
     console.error('[Email] sendOrderShippedNotification non-blocking error:', err?.message);
     return { error: err?.message || 'Unexpected error' };
+  }
+}
+
+/**
+ * Dispatches an administrative email notification when a new luxury brand inquiry
+ * is saved. Respects EMAIL_DEV_ALLOWLIST, idempotency, and audit logging.
+ * Strictly non-blocking — email errors never fail inquiry persistence.
+ */
+export async function sendAdminInquiryNotification(inquiry, options = {}) {
+  try {
+    if (!inquiry || !inquiry.id || !inquiry.email || !inquiry.message) {
+      return { ok: false, skipped: true, status: 'invalid_inquiry', reason: 'Missing required inquiry fields.' };
+    }
+
+    const template = buildAdminInquiryNotificationEmail(inquiry, options);
+
+    return await sendTransactionalEmail({
+      emailType: 'admin_luxury_inquiry',
+      orderId: inquiry.id,
+      orderNumber: `INQ-${String(inquiry.id).slice(0, 8)}`,
+      targetType: 'inquiries',
+      to: getAdminOrderEmail(),
+      replyTo: inquiry.email.trim(),
+      subject: template.subject,
+      html: template.html,
+      text: template.text,
+      idempotencyKey: `admin_luxury_inquiry:${inquiry.id}`,
+      supabase: options.supabase || null,
+      actorId: options.actorId || null,
+      fetchImpl: options.fetchImpl || globalThis.fetch,
+    });
+  } catch (err) {
+    console.error('[Email] sendAdminInquiryNotification non-blocking error:', err?.message);
+    return { ok: false, status: 'failed', error: err?.message || 'Unexpected error' };
   }
 }

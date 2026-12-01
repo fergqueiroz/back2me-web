@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from 'react';
 import { generateQRTags, getQRGeneratorHistory, updateTagStatusBulk, scanAndUpdateTagStatus, revertOrDeleteScannedTag } from '../actions';
 import { QRCodeSVG } from 'qrcode.react';
 import { createClient } from '@/lib/supabase/client';
+import { buildQrScanUrl, getQrScanBaseUrl } from '@/lib/qr-url';
 
 const STATUS_CONFIG = {
   unregistered: { label: 'Generated', color: '#1e40af', bg: '#dbeafe', icon: '⚡' },
@@ -452,7 +453,7 @@ export default function QRGeneratorPage() {
               <div className="no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px', flexWrap: 'wrap', gap: '12px' }}>
                 <div>
                   <h2 style={{ fontSize: '1.2rem', color: '#111827', margin: 0 }}>Tags Prontas para Impressão ({tags.length})</h2>
-                  <p style={{ fontSize: '13px', color: '#6b7280', margin: '4px 0 0 0' }}>Códigos registrados com URL limpa no formato Tag ID (/scan/B2M-XXXXXX).</p>
+                  <p style={{ fontSize: '13px', color: '#6b7280', margin: '4px 0 0 0' }}>Códigos registrados com URL limpa no formato Tag ID ({getQrScanBaseUrl()}/scan/B2M-XXXXXX).</p>
                 </div>
                 <button onClick={handlePrint} className="btn" style={{ backgroundColor: '#2563eb', color: 'white', padding: '10px 20px', fontWeight: '600' }}>
                   🖨️ Imprimir / Salvar PDF
@@ -463,7 +464,7 @@ export default function QRGeneratorPage() {
                 {tags.map((tag) => (
                   <div key={tag.id} className="qr-print-item">
                     <QRCodeSVG 
-                      value={`https://www.back2meglobal.com/scan/${tag.qr_code}`} 
+                      value={buildQrScanUrl(tag.qr_code)} 
                       size={120}
                       level="Q"
                       includeMargin={true}

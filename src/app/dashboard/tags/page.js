@@ -136,7 +136,7 @@ export default function TagsPage() {
               <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'flex-start' }}>
                 <div className="dash-tag-icon" style={{ overflow: 'hidden', padding: 0 }}>
                   <img 
-                    src={tag.photo_url || hardwareImages[tag.type]?.[tag.color] || '/products/logo.png'} 
+                    src={tag.photo_url ? `/api/media/tag-photo?tagId=${encodeURIComponent(tag.id)}` : (hardwareImages[tag.type]?.[tag.color] || '/products/logo.png')} 
                     alt={tag.assigned_to} 
                     style={{ width: '100%', height: '100%', objectFit: 'cover' }} 
                   />

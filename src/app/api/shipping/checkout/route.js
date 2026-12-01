@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import Stripe from 'stripe';
 import EasyPostClient from '@easypost/api';
 import { calculateMargin } from '@/config/shipping';
+import { createClient, createAdminClient } from '@/lib/supabase/server';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 const easypost = new EasyPostClient(process.env.EASYPOST_API_KEY);
@@ -15,6 +16,32 @@ export async function POST(request) {
 
     if (!shipmentId || !easypostShipmentId || !rateId) {
       return NextResponse.json({ error: 'Missing shipment context identifiers.' }, { status: 400 });
+    }
+
+    // Authenticate owner and verify shipment ownership & status
+    const userSupabase = await createClient();
+    const { data: { user }, error: authErr } = await userSupabase.auth.getUser();
+    if (authErr || !user) {
+      return NextResponse.json({ error: 'Unauthorized.' }, { status: 401 });
+    }
+
+    const adminSupabase = createAdminClient();
+    const { data: shipment, error: shipErr } = await adminSupabase
+      .from('shipments')
+      .select('id, owner_id, status')
+      .eq('id', shipmentId)
+      .maybeSingle();
+
+    if (shipErr || !shipment) {
+      return NextResponse.json({ error: 'Shipment not found.' }, { status: 404 });
+    }
+
+    if (shipment.owner_id !== user.id) {
+      return NextResponse.json({ error: 'Forbidden.' }, { status: 403 });
+    }
+
+    if (shipment.status !== 'awaiting_owner_payment') {
+      return NextResponse.json({ error: 'Shipment is already paid or processed.' }, { status: 400 });
     }
 
     // 1. Fetch the exact rate from EasyPost to confirm price

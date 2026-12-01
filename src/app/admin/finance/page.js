@@ -471,7 +471,6 @@ export default async function AdminFinancePage() {
           </div>
           <div style={{ marginTop: '12px', fontSize: '14px', color: '#9ca3af', lineHeight: '1.6' }}>
             Automated detection for unusual transaction patterns, velocity spikes, and geographic anomalies.
-            SMS alerts are not yet configured.
           </div>
         </div>
 

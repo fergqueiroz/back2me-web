@@ -1,5 +1,6 @@
 import { createAdminClient } from '@/lib/supabase/server';
 import Link from 'next/link';
+import { extractChatPhotoStoragePath, buildChatPhotoProxyUrl } from '@/lib/finder-session';
 
 export default async function AdminChatDetailPage({ params }) {
   const { sessionId } = await params;
@@ -106,7 +107,16 @@ export default async function AdminChatDetailPage({ params }) {
                       </div>
                     ) : msg.type === 'photo' ? (
                       <div style={{ background: isOwner ? '#e0e7ff' : '#f3f4f6', padding: '8px', borderRadius: '12px', border: isOwner ? '1px solid #c7d2fe' : '1px solid #e5e7eb', maxWidth: '80%' }}>
-                        <img src={msg.content} alt="Upload" style={{ height: 'auto', maxWidth: '200px', borderRadius: '8px', display: 'block' }} />
+                        {(() => {
+                          const rawUrl = typeof msg.content === 'object' ? msg.content?.url : msg.content;
+                          const photoPath = extractChatPhotoStoragePath(rawUrl);
+                          const resolvedSrc = photoPath
+                            ? buildChatPhotoProxyUrl(session.tag_id, photoPath)
+                            : rawUrl;
+                          return resolvedSrc ? (
+                            <img src={resolvedSrc} alt="Upload" style={{ height: 'auto', maxWidth: '200px', borderRadius: '8px', display: 'block' }} />
+                          ) : null;
+                        })()}
                         {msg.content?.text && <div style={{ padding: '8px', fontSize: '14px' }}>{msg.content.text}</div>}
                       </div>
                     ) : (

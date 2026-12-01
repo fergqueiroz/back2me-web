@@ -92,7 +92,7 @@ export default function PrivacyPage() {
           <p style={s.p}>We do not sell your personal data. We share information only as follows:</p>
           <ul style={s.ul}>
             <li style={s.li}><strong>Stripe</strong> — payment processing and subscription management</li>
-            <li style={s.li}><strong>Twilio</strong> — SMS notifications to registered owners for scan events and alerts</li>
+            <li style={s.li}><strong>Twilio</strong> — masked voice calling between item finders and registered owners</li>
             <li style={s.li}><strong>EasyPost / shipping carriers</strong> — to generate and fulfill shipping labels for product orders and Mail-It-Back events</li>
             <li style={s.li}><strong>Supabase</strong> — database and authentication infrastructure</li>
             <li style={s.li}><strong>Legal authorities</strong> — if required by law, court order, or to protect safety</li>

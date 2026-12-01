@@ -3,7 +3,6 @@ import { REUSABLE_PRICES } from '@/lib/stripe-catalog';
 import Stripe from 'stripe';
 import { createAdminClient } from '@/lib/supabase/server';
 import EasyPostClient from '@easypost/api';
-import { sendAdminSMS } from '@/lib/alerts';
 import { fulfillExistingSubscriberOrder, waitForFulfillmentLock } from '@/lib/existing-subscriber-fulfillment';
 import { resolveAuthoritativeCapacityWithStripeLookup } from '@/lib/subscription-capacity';
 import { sendNewOrderNotifications } from '@/lib/email-service';
@@ -394,11 +393,15 @@ async function handlePaymentSucceeded(invoice) {
     return;
   }
 
-  // SMS alert for unusually high payment amount
+  // Monitoring log for unusually high payment amount (non-blocking)
   if (amount_paid >= HIGH_PAYMENT_THRESHOLD_CENTS) {
-    await sendAdminSMS(
-      `🚨 Unusually high payment: $${(amount_paid / 100).toFixed(2)}\nCustomer: ${customer}\nSubscription: ${subscription}\nReason: ${billing_reason}`
-    );
+    logEvent('🚨 Unusually high payment amount detected', {
+      invoiceId: id,
+      customerId: customer,
+      subscriptionId: subscription,
+      amountPaid: `$${(amount_paid / 100).toFixed(2)}`,
+      billingReason: billing_reason,
+    });
   }
 
   // Extract subscription ID supporting legacy and modern Stripe schemas (e.g. Dahlia parent.subscription_details)
@@ -743,19 +746,14 @@ async function handlePaymentFailed(invoice) {
       : 'NO MORE RETRIES',
   });
 
-  const nextRetryStr = next_payment_attempt
-    ? new Date(next_payment_attempt * 1000).toLocaleString('en-US', { timeZone: 'UTC' }) + ' UTC'
-    : 'No more retries — subscription will be cancelled';
-
-  // SMS alerts
-  await sendAdminSMS(
-    `❌ Payment failed\nCustomer: ${customer}\nAmount: $${(amount_due / 100).toFixed(2)}\nAttempt #${attempt_count}\nNext retry: ${nextRetryStr}`
-  );
-
   if (attempt_count >= 2) {
-    await sendAdminSMS(
-      `⚠️ Repeated failed payment — attempt #${attempt_count}\nCustomer: ${customer}\nSubscription: ${subscription}\nAmount: $${(amount_due / 100).toFixed(2)}`
-    );
+    logEvent('⚠️ Repeated failed payment detected', {
+      invoiceId: id,
+      customerId: customer,
+      subscriptionId: subscription,
+      attemptCount: attempt_count,
+      amountDue: `$${(amount_due / 100).toFixed(2)}`,
+    });
   }
 
   // Extract subscription ID supporting legacy and modern Stripe schemas
@@ -974,10 +972,6 @@ async function handleDisputeCreated(dispute) {
     reason,
     status,
   });
-
-  await sendAdminSMS(
-    `🚨 Dispute created\nDispute: ${id}\nCharge: ${charge}\nAmount: $${(amount / 100).toFixed(2)} ${currency.toUpperCase()}\nReason: ${reason}\nStatus: ${status}`
-  );
 }
 
 // ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

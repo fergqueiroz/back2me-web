@@ -55,7 +55,9 @@ function ActivateForm() {
     
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanCode);
     if (isUuid) {
-      const { data } = await supabase.from('tags').select('qr_code').eq('id', cleanCode).single();
+      const { data } = await supabase
+        .rpc('get_public_tag_scan', { p_identifier: cleanCode })
+        .maybeSingle();
       if (data?.qr_code) {
         setFormData(prev => ({ ...prev, qrCode: data.qr_code }));
         setShowScanner(false);
@@ -83,6 +85,11 @@ function ActivateForm() {
 
     if (file.size > 5 * 1024 * 1024) {
       setError('Photo must be less than 5MB');
+      return;
+    }
+
+    if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(file.type)) {
+      setError('Only JPEG, PNG, WebP, and GIF images are supported.');
       return;
     }
 
@@ -122,33 +129,40 @@ function ActivateForm() {
     const submitData = { ...formData, phone: cleanedPhone };
 
     try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) {
+        throw new Error('You must be signed in to activate a tag.');
+      }
+
       let uploadedPhotoUrl = null;
 
       if (photoFile) {
-        const fileExt = photoFile.name.split('.').pop();
-        const fileName = `${Math.random().toString(36).substring(2, 15)}_${Date.now()}.${fileExt}`;
-        const filePath = `${fileName}`;
+        const mimeExtMap = {
+          'image/jpeg': 'jpg',
+          'image/png': 'png',
+          'image/webp': 'webp',
+          'image/gif': 'gif',
+        };
+        const fileExt = mimeExtMap[photoFile.type] || 'jpg';
+        const randomId = (typeof crypto !== 'undefined' && crypto.randomUUID)
+          ? crypto.randomUUID()
+          : `${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+        // Owner-folder-scoped path inside private `tag-photos` bucket
+        const filePath = `${user.id}/${randomId}.${fileExt}`;
 
         const { error: uploadError } = await supabase.storage
           .from('tag-photos')
-          .upload(filePath, photoFile);
+          .upload(filePath, photoFile, { contentType: photoFile.type, upsert: false });
 
         if (uploadError) {
           throw new Error('Failed to upload photo: ' + uploadError.message);
         }
 
-        const { data: publicUrlData } = supabase.storage
-          .from('tag-photos')
-          .getPublicUrl(filePath);
-
-        uploadedPhotoUrl = publicUrlData.publicUrl;
+        uploadedPhotoUrl = filePath;
       }
 
-      const { data: { user } } = await supabase.auth.getUser();
-      if (user) {
-        const { error: profileErr } = await supabase.from('profiles').update({ phone: submitData.phone }).eq('id', user.id);
-        if (profileErr) throw new Error('Failed to save phone number: ' + profileErr.message);
-      }
+      const { error: profileErr } = await supabase.from('profiles').update({ phone: submitData.phone }).eq('id', user.id);
+      if (profileErr) throw new Error('Failed to save phone number: ' + profileErr.message);
 
       const res = await fetch('/api/tags/activate', {
         method: 'POST',

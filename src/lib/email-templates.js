@@ -778,3 +778,79 @@ export function buildCustomerOrderShippedEmail(order, options = {}) {
 
   return { subject, html, text: textLines.join('\n') };
 }
+
+/**
+ * 4. Admin Notification — New Luxury Brand Inquiry
+ */
+export function buildAdminInquiryNotificationEmail(inquiry, options = {}) {
+  const inquiryId = inquiry?.id || 'N/A';
+  const senderEmail = (inquiry?.email || '').trim();
+  const messageBody = (inquiry?.message || '').trim();
+  const submittedDate = formatDate(inquiry?.created_at || new Date().toISOString());
+  const adminInquiriesUrl = `${getAppUrl(options)}/admin/inquiries`;
+
+  const subject = `New Luxury Brand Inquiry — Back2Me Global`;
+
+  const bodyHtml = `
+    <p style="margin:0 0 18px 0;font-size:15px;line-height:1.65;color:${BRAND.textBody};">
+      A new message was submitted through the <strong>Inquire for Luxury Brands</strong> form and saved to your admin dashboard.
+    </p>
+
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:${BRAND.surface};border:1px solid ${BRAND.border};border-radius:8px;margin-bottom:20px;">
+      <tr>
+        <td style="padding:16px 18px;">
+          <div style="font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:${BRAND.textMuted};margin-bottom:8px;">
+            Inquiry Details
+          </div>
+          <div style="font-size:14px;color:${BRAND.textDark};line-height:1.6;">
+            <strong>From:</strong> <a href="mailto:${escapeHtml(senderEmail)}" style="color:${BRAND.navy};text-decoration:underline;">${escapeHtml(senderEmail)}</a><br/>
+            <strong>Submitted:</strong> ${escapeHtml(submittedDate)}<br/>
+            <strong>Reference ID:</strong> <span style="font-family:monospace;font-size:12px;">${escapeHtml(inquiryId)}</span>
+          </div>
+        </td>
+      </tr>
+    </table>
+
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:${BRAND.white};border:1px solid ${BRAND.border};border-left:4px solid ${BRAND.orange};border-radius:8px;margin-bottom:22px;">
+      <tr>
+        <td style="padding:16px 18px;">
+          <div style="font-size:11px;font-weight:700;letter-spacing:1px;text-transform:uppercase;color:${BRAND.textMuted};margin-bottom:8px;">
+            Message
+          </div>
+          <div style="font-size:14px;line-height:1.7;color:${BRAND.textBody};white-space:pre-wrap;">${escapeHtml(messageBody)}</div>
+        </td>
+      </tr>
+    </table>
+
+    <div style="margin-top:20px;">
+      <a href="${escapeHtml(adminInquiriesUrl)}" class="cta-btn" style="display:inline-block;background-color:${BRAND.navy};color:${BRAND.white};font-size:14px;font-weight:700;text-decoration:none;padding:12px 24px;border-radius:8px;">
+        View in Admin Inquiries &rarr;
+      </a>
+    </div>
+  `;
+
+  const html = renderEmailShell({
+    preheader: `New Luxury Brand Inquiry from ${senderEmail}`,
+    badgeText: 'Admin Alert · Luxury Brands',
+    title: 'New Luxury Brand Inquiry',
+    subtitle: 'Reply directly to this email or review it in your Back2Me admin dashboard.',
+    orderNumber: null,
+    bodyHtml,
+    footerNote: `This is an internal administrative notification for Back2Me Global. Replying directly will respond to ${escapeHtml(senderEmail)}.`,
+    options,
+  });
+
+  const textLines = [
+    `NEW LUXURY BRAND INQUIRY — BACK2ME GLOBAL`,
+    `Reference ID: ${inquiryId}`,
+    `Submitted: ${submittedDate}`,
+    `From: ${senderEmail}`,
+    ``,
+    `Message:`,
+    messageBody,
+    ``,
+    `Review in Admin Inquiries: ${adminInquiriesUrl}`,
+  ];
+
+  return { subject, html, text: textLines.join('\n') };
+}

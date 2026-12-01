@@ -16,12 +16,13 @@ export default function TwilioVoiceButton({ tagId, ownerName }) {
     try {
       setCallStatus('connecting');
 
-      // 1. Fetch Twilio Token
+      // 1. Fetch Twilio Token (server authorizes via signed finder session cookie & active tag status)
       console.log(">>> Fetching Twilio Token from /api/voice/token...");
       const res = await fetch('/api/voice/token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identity: `finder_${Date.now()}` })
+        credentials: 'same-origin',
+        body: JSON.stringify({ tagId })
       });
       const data = await res.json();
       
@@ -74,7 +75,7 @@ export default function TwilioVoiceButton({ tagId, ownerName }) {
 
     } catch (e) {
       console.error(e);
-      alert("Failed to initiate call. Make sure you granted microphone permissions.");
+      alert(e?.message || "Failed to initiate call. Make sure you granted microphone permissions.");
       cleanupCall();
     }
   };
