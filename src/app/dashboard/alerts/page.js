@@ -194,40 +194,27 @@ export default function AlertsPage() {
             return (
               <div
                 key={scan.id}
+                className="dash-alert-card"
                 style={{
-                  display: 'flex',
-                  flexWrap: 'wrap',
-                  alignItems: 'center',
                   background: scan.is_read ? '#fff' : '#fff8f5',
-                  border: '1px solid',
                   borderColor: scan.is_read ? '#e8ecf1' : '#fcdabe',
-                  borderRadius: '16px',
-                  padding: '24px',
-                  gap: '20px',
                 }}
               >
                 <div
+                  className="dash-alert-icon"
                   style={{
-                    fontSize: '2rem',
-                    width: '60px',
-                    height: '60px',
                     background: scan.is_read ? '#f8f9fb' : '#fff1e6',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    borderRadius: '12px',
-                    flexShrink: 0,
                   }}
                 >
                   📡
                 </div>
 
-                <div style={{ flex: '1 1 260px', minWidth: 0 }}>
-                  <h3 style={{ margin: '0 0 8px', fontSize: '1.2rem', color: '#1a2744' }}>
+                <div className="dash-alert-body">
+                  <h3 style={{ margin: '0 0 8px', fontSize: '1.15rem', color: '#1a2744', overflowWrap: 'anywhere' }}>
                     {scan.tags?.assigned_to} was scanned
                   </h3>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', fontSize: '0.9rem', color: '#555' }}>
-                    <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <span style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                       <span style={{ color: '#aaa' }}>{typeIcons[scan.tags?.type]}</span> {scan.tags?.type.replace('_', ' ')} · {scan.tags?.qr_code}
                     </span>
 
@@ -272,14 +259,7 @@ export default function AlertsPage() {
                 </div>
 
                 {loc.showMapButton && (
-                  <div
-                    style={{
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '10px',
-                      minWidth: '160px',
-                    }}
-                  >
+                  <div className="dash-alert-actions">
                     <a
                       href={`https://maps.google.com/?q=${scan.latitude},${scan.longitude}`}
                       target="_blank"
@@ -290,7 +270,7 @@ export default function AlertsPage() {
                           markSingleAlertRead(scan.id);
                         }
                       }}
-                      style={{ textAlign: 'center', padding: '10px', fontSize: '0.8rem' }}
+                      style={{ textAlign: 'center', padding: '10px', fontSize: '0.8rem', width: '100%' }}
                     >
                       View on Map
                     </a>

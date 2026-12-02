@@ -56,6 +56,8 @@
 /* ── Navigation ─────────────────────────────────────────────── */
 .dash-nav {
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
   padding: 16px 12px;
   display: flex;
   flex-direction: column;
@@ -170,6 +172,8 @@
 /* ── Main Content ───────────────────────────────────────────── */
 .dash-main {
   flex: 1;
+  min-width: 0;
+  width: 100%;
   margin-left: 260px;
   min-height: 100vh;
 }
@@ -758,6 +762,23 @@
     padding: 20px 16px;
   }
 
+  .dash-content.dash-content-inbox {
+    padding: 0;
+    max-width: 100%;
+  }
+
+  .dash-topbar {
+    padding: 0 16px;
+    gap: 12px;
+  }
+
+  .dash-greeting {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 140px;
+  }
+
   .dash-stats-grid {
     grid-template-columns: 1fr;
   }
@@ -773,16 +794,169 @@
   .login-container {
     padding: 32px 24px;
   }
+}
 
-  .dash-sound-label {
+/* ═══════════════════════════════════════════════════════════════
+   GLOBAL INBOX & SCAN ALERT RESPONSIVE LAYOUT
+   ═══════════════════════════════════════════════════════════════ */
+
+.dash-inbox-page {
+  padding: 0;
+  height: calc(100vh - 80px);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.dash-inbox-header {
+  padding: 24px 32px 0;
+  margin-bottom: 0;
+}
+
+.dash-inbox-split {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  margin-top: 24px;
+  border-top: 1px solid #e8ecf1;
+  overflow: hidden;
+}
+
+.dash-inbox-list {
+  width: 350px;
+  flex-shrink: 0;
+  border-right: 1px solid #e8ecf1;
+  background: #fff;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.dash-inbox-thread {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: #f8f9fb;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+.dash-inbox-thread-inner {
+  position: absolute;
+  inset: 0;
+  padding: 24px;
+}
+
+.dash-inbox-empty-desktop {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  color: #aaa;
+  flex-direction: column;
+  padding: 24px;
+  text-align: center;
+}
+
+.dash-alert-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  border: 1px solid #e8ecf1;
+  border-radius: 16px;
+  padding: 24px;
+  gap: 20px;
+}
+
+.dash-alert-icon {
+  font-size: 2rem;
+  width: 60px;
+  height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  flex-shrink: 0;
+}
+
+.dash-alert-body {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+
+.dash-alert-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 160px;
+}
+
+@media (max-width: 768px) {
+  .dash-inbox-page {
+    height: calc(100dvh - 64px);
+    min-height: 0;
+  }
+
+  .dash-inbox-page.has-active-thread .dash-inbox-header {
     display: none;
   }
 
-  .dash-toast-stack {
-    left: 12px;
-    right: 12px;
-    top: 72px;
-    width: auto;
+  .dash-inbox-header {
+    padding: 16px 16px 12px;
+  }
+
+  .dash-inbox-split {
+    margin-top: 0;
+  }
+
+  .dash-inbox-list {
+    width: 100%;
+    border-right: none;
+  }
+
+  .dash-inbox-thread {
+    display: none;
+  }
+
+  .dash-inbox-split.has-active-thread .dash-inbox-list {
+    display: none;
+  }
+
+  .dash-inbox-split.has-active-thread .dash-inbox-thread {
+    display: flex;
+    width: 100%;
+    flex: 1;
+  }
+
+  .dash-inbox-thread-inner {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .dash-alert-card {
+    padding: 16px;
+    gap: 14px;
+  }
+
+  .dash-alert-icon {
+    width: 48px;
+    height: 48px;
+    font-size: 1.5rem;
+  }
+
+  .dash-alert-body {
+    flex: 1 1 180px;
+  }
+
+  .dash-alert-actions {
+    width: 100%;
+    min-width: 0;
   }
 }
 
@@ -981,4 +1155,22 @@
 
 .dash-toast-close:hover {
   color: #1a2744;
+}
+
+@media (max-width: 768px) {
+  .dash-topbar-right {
+    min-width: 0;
+    gap: 8px;
+  }
+
+  .dash-sound-label {
+    display: none;
+  }
+
+  .dash-toast-stack {
+    left: 12px;
+    right: 12px;
+    top: 72px;
+    width: auto;
+  }
 }

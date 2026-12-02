@@ -1,5 +1,6 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse } from 'next/server';
+import { sanitizeAuthRedirect, buildSafeRedirectUrl } from '@/lib/auth-redirect';
 
 export async function middleware(request) {
   let supabaseResponse = NextResponse.next({ request });
@@ -34,7 +35,11 @@ export async function middleware(request) {
 
   if ((isDashboard || isAdmin) && !user) {
     const loginUrl = new URL('/login', request.url);
-    loginUrl.searchParams.set('redirect', request.nextUrl.pathname);
+    const requestedDestination = sanitizeAuthRedirect(
+      `${request.nextUrl.pathname}${request.nextUrl.search}`,
+      '/dashboard'
+    );
+    loginUrl.searchParams.set('redirect', requestedDestination);
     return NextResponse.redirect(loginUrl);
   }
 
@@ -52,9 +57,13 @@ export async function middleware(request) {
     }
   }
 
-  // Redirect logged-in users away from login page
+  // Redirect logged-in users away from login page (preserving validated destination)
   if (request.nextUrl.pathname === '/login' && user) {
-    return NextResponse.redirect(new URL('/dashboard', request.url));
+    const rawTarget =
+      request.nextUrl.searchParams.get('next') ||
+      request.nextUrl.searchParams.get('redirect') ||
+      request.nextUrl.searchParams.get('redirectTo');
+    return NextResponse.redirect(buildSafeRedirectUrl(rawTarget, request.url, '/dashboard'));
   }
 
   return supabaseResponse;

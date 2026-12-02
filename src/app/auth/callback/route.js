@@ -1,11 +1,16 @@
 import { createClient } from '@/lib/supabase/server';
 import { NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
+import { buildSafeRedirectUrl } from '@/lib/auth-redirect';
 
 export async function GET(request) {
   const { searchParams } = new URL(request.url);
   const code = searchParams.get('code');
-  const redirect = searchParams.get('redirect') || '/dashboard';
+  const rawRedirect =
+    searchParams.get('redirect') ||
+    searchParams.get('next') ||
+    searchParams.get('redirectTo');
+  const safeRedirectUrl = buildSafeRedirectUrl(rawRedirect, request.url, '/dashboard');
 
   if (code) {
     const supabase = await createClient();
@@ -24,7 +29,7 @@ export async function GET(request) {
           .then();
       }
 
-      return NextResponse.redirect(new URL(redirect, request.url));
+      return NextResponse.redirect(safeRedirectUrl);
     }
   }
 

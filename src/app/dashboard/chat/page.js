@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import ChatWindow from '@/app/components/chat/ChatWindow';
 import { useDashboardNotifications } from '../DashboardNotifications';
@@ -9,6 +9,7 @@ export default function GlobalInboxPage() {
   const [sessions, setSessions] = useState([]);
   const [activeSession, setActiveSession] = useState(null);
   const [loading, setLoading] = useState(true);
+  const appliedUrlSessionRef = useRef(false);
   const supabase = useMemo(() => createClient(), []);
   const {
     unreadBySession,
@@ -47,7 +48,7 @@ export default function GlobalInboxPage() {
 
     const channel = supabase.channel('global_inbox')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'chat_sessions' }, () => {
-        loadSessions(); // Reload list on any session change
+        loadSessions(); // Reload list on any session change without switching active thread
       })
       .subscribe((status) => {
         if (status === 'SUBSCRIBED') {
@@ -60,24 +61,68 @@ export default function GlobalInboxPage() {
     };
   }, [supabase, loadSessions]);
 
-  // Support opening a specific conversation from ?session=<id> or a toast click
+  const clearSessionQueryParam = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('session')) {
+        url.searchParams.delete('session');
+        const nextHref = `${url.pathname}${url.search}${url.hash}`;
+        window.history.replaceState(window.history.state, '', nextHref);
+      }
+    } catch {
+      // Ignore history API errors
+    }
+  }, []);
+
+  // Open a conversation from a notification toast click (always explicit) OR
+  // from an initial ?session=<id> deep link (strictly one-shot so incoming
+  // messages updating `sessions` never snap the owner away from their current view).
   useEffect(() => {
     if (sessions.length === 0) return;
+
+    if (pendingChatSessionId) {
+      const match = sessions.find((s) => s.id === pendingChatSessionId);
+      if (match) {
+        appliedUrlSessionRef.current = true;
+        setActiveSession(match);
+        clearPendingChatSessionId();
+      }
+      return;
+    }
+
+    if (appliedUrlSessionRef.current) return;
+
     const urlSessionId =
       typeof window !== 'undefined'
         ? new URLSearchParams(window.location.search).get('session')
         : null;
-    const targetId = pendingChatSessionId || urlSessionId;
-    if (!targetId) return;
+    if (!urlSessionId) {
+      appliedUrlSessionRef.current = true;
+      return;
+    }
 
-    const match = sessions.find((s) => s.id === targetId);
+    const match = sessions.find((s) => s.id === urlSessionId);
+    appliedUrlSessionRef.current = true;
     if (match) {
       setActiveSession(match);
-      if (pendingChatSessionId) {
-        clearPendingChatSessionId();
-      }
     }
   }, [sessions, pendingChatSessionId, clearPendingChatSessionId]);
+
+  const handleSelectSession = useCallback(
+    (session) => {
+      appliedUrlSessionRef.current = true;
+      setActiveSession(session);
+      clearSessionQueryParam();
+    },
+    [clearSessionQueryParam]
+  );
+
+  const handleBackToList = useCallback(() => {
+    appliedUrlSessionRef.current = true;
+    setActiveSession(null);
+    clearSessionQueryParam();
+  }, [clearSessionQueryParam]);
 
   // Track which thread is currently selected in this tab
   useEffect(() => {
@@ -114,15 +159,15 @@ export default function GlobalInboxPage() {
   }
 
   return (
-    <div className="dash-page" style={{ padding: '0', height: 'calc(100vh - 80px)', display: 'flex', flexDirection: 'column' }}>
-      <div className="dash-section-header" style={{ padding: '24px 32px 0' }}>
+    <div className={`dash-page dash-inbox-page${activeSession ? ' has-active-thread' : ''}`}>
+      <div className="dash-section-header dash-inbox-header">
         <h1 className="dash-page-title" style={{ margin: 0 }}>Global Inbox</h1>
       </div>
 
-      <div style={{ display: 'flex', flex: 1, marginTop: '24px', borderTop: '1px solid #e8ecf1', overflow: 'hidden' }}>
+      <div className={`dash-inbox-split${activeSession ? ' has-active-thread' : ''}`}>
         
-        {/* Thread List Sidebar */}
-        <div style={{ width: '350px', borderRight: '1px solid #e8ecf1', background: '#fff', overflowY: 'auto', display: 'flex', flexDirection: 'column' }}>
+        {/* Thread List Sidebar (Full-width on mobile when no conversation is selected) */}
+        <div className="dash-inbox-list">
           {sessions.length === 0 ? (
             <div style={{ padding: '32px', textAlign: 'center', color: '#888' }}>
               <span style={{ fontSize: '2rem', display: 'block', marginBottom: '8px' }}>📭</span>
@@ -134,23 +179,29 @@ export default function GlobalInboxPage() {
               const unreadCount = unreadBySession[session.id] || 0;
               const tag = session.tags;
               return (
-                <div 
+                <button
+                  type="button"
                   key={session.id}
-                  onClick={() => setActiveSession(session)}
+                  onClick={() => handleSelectSession(session)}
+                  className="dash-inbox-thread-item"
                   style={{ 
                     padding: '20px', 
                     borderBottom: '1px solid #e8ecf1', 
                     cursor: 'pointer',
                     background: isSelected ? '#f8f9fb' : (unreadCount > 0 ? '#fff8f5' : '#fff'),
                     borderLeft: isSelected ? '4px solid var(--orange)' : (unreadCount > 0 ? '4px solid #f59e4d' : '4px solid transparent'),
-                    transition: 'all 0.2s'
+                    transition: 'all 0.2s',
+                    width: '100%',
+                    textAlign: 'left',
+                    borderTop: 'none',
+                    borderRight: 'none',
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '8px' }}>
-                    <span style={{ fontWeight: unreadCount > 0 ? '700' : '600', color: '#1a2744', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <span style={{ fontWeight: unreadCount > 0 ? '700' : '600', color: '#1a2744', display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {typeIcons[tag.type]} {tag.assigned_to || 'Unnamed Tag'}
                     </span>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
                       {unreadCount > 0 && (
                         <span
                           className="dash-thread-badge"
@@ -164,24 +215,24 @@ export default function GlobalInboxPage() {
                       </span>
                     </div>
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ fontSize: '0.85rem', color: unreadCount > 0 ? '#1a2744' : '#555', fontWeight: unreadCount > 0 ? '600' : '400' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                    <span style={{ fontSize: '0.85rem', color: unreadCount > 0 ? '#1a2744' : '#555', fontWeight: unreadCount > 0 ? '600' : '400', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       Finder: {session.finder_session_id.substring(0, 12)}...
                     </span>
                     {session.status === 'closed' && (
-                      <span style={{ fontSize: '0.7rem', padding: '2px 6px', background: '#e8ecf1', borderRadius: '4px', color: '#555' }}>Closed</span>
+                      <span style={{ fontSize: '0.7rem', padding: '2px 6px', background: '#e8ecf1', borderRadius: '4px', color: '#555', flexShrink: 0 }}>Closed</span>
                     )}
                   </div>
-                </div>
+                </button>
               );
             })
           )}
         </div>
 
-        {/* Active Chat Thread Area */}
-        <div style={{ flex: 1, background: '#f8f9fb', position: 'relative' }}>
+        {/* Active Chat Thread Area (Full-width on mobile when a conversation is selected) */}
+        <div className="dash-inbox-thread">
           {activeSession ? (
-            <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, padding: '24px' }}>
+            <div className="dash-inbox-thread-inner">
               <ChatWindow 
                 key={activeSession.id} // Force re-mount on selection change
                 tagId={activeSession.tag_id}
@@ -189,11 +240,13 @@ export default function GlobalInboxPage() {
                 userRole="owner"
                 finderSessionId={activeSession.finder_session_id}
                 ownerName="You"
+                chatTitle={activeSession.tags?.assigned_to || 'Chat with Finder'}
+                onBack={handleBackToList}
                 onFinderMessagesRendered={handleFinderMessagesRendered}
               />
             </div>
           ) : (
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '100%', color: '#aaa', flexDirection: 'column' }}>
+            <div className="dash-inbox-empty-desktop">
               <span style={{ fontSize: '3rem', marginBottom: '16px', opacity: 0.5 }}>💬</span>
               <p>Select a conversation from the left to start chatting.</p>
             </div>

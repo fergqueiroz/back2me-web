@@ -141,7 +141,7 @@ function DashboardShell({ profile, onLogout, children }) {
             </span>
           </div>
         </header>
-        <div className="dash-content">
+        <div className={`dash-content${pathname.startsWith('/dashboard/chat') ? ' dash-content-inbox' : ''}`}>
           {children}
         </div>
       </main>

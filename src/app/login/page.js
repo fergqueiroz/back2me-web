@@ -2,6 +2,7 @@
 
 import { useState, Suspense } from 'react';
 import { createClient } from '@/lib/supabase/client';
+import { sanitizeAuthRedirect } from '@/lib/auth-redirect';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 
@@ -17,7 +18,10 @@ function LoginForm() {
   const supabase = createClient();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const nextUrl = searchParams.get('next') || searchParams.get('redirectTo') || '/dashboard';
+  const nextUrl = sanitizeAuthRedirect(
+    searchParams.get('next') || searchParams.get('redirect') || searchParams.get('redirectTo'),
+    '/dashboard'
+  );
 
   const handleAuth = async (e) => {
     e.preventDefault();
@@ -26,11 +30,13 @@ function LoginForm() {
     setSuccessMsg('');
 
     try {
+      const callbackUrl = `${window.location.origin}/auth/callback?redirect=${encodeURIComponent(nextUrl)}`;
+
       if (mode === 'magiclink') {
         const { error } = await supabase.auth.signInWithOtp({
           email,
           options: {
-            emailRedirectTo: `${window.location.origin}/auth/callback`,
+            emailRedirectTo: callbackUrl,
           },
         });
         if (error) throw error;
@@ -41,7 +47,7 @@ function LoginForm() {
           email,
           password,
           options: {
-            emailRedirectTo: `${window.location.origin}/auth/callback`,
+            emailRedirectTo: callbackUrl,
           },
         });
         if (error) throw error;
@@ -78,12 +84,12 @@ function LoginForm() {
 
   return (
     <div style={{
-      minHeight: '100vh',
+      minHeight: '100dvh',
       display: 'flex',
       alignItems: 'center',
       justifyContent: 'center',
       backgroundColor: '#f8fafc',
-      padding: '24px',
+      padding: '16px',
       fontFamily: '"Inter", sans-serif',
       backgroundImage: 'radial-gradient(at 0% 0%, hsla(253,16%,7%,1) 0, transparent 50%), radial-gradient(at 50% 0%, hsla(225,39%,30%,1) 0, transparent 50%), radial-gradient(at 100% 0%, hsla(339,49%,30%,1) 0, transparent 50%)',
     }}>
@@ -93,7 +99,7 @@ function LoginForm() {
         backgroundColor: 'rgba(255, 255, 255, 0.95)',
         backdropFilter: 'blur(20px)',
         borderRadius: '24px',
-        padding: '48px 32px',
+        padding: 'clamp(28px, 6vw, 48px) clamp(20px, 5vw, 32px)',
         boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25), 0 0 0 1px rgba(255,255,255,0.2) inset',
       }}>
         
@@ -153,7 +159,7 @@ function LoginForm() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
-                style={{ width: '100%', padding: '12px 14px', borderRadius: '10px', border: '1px solid #cbd5e1', fontSize: '15px', color: '#0f172a', backgroundColor: '#fff', outline: 'none', transition: 'border-color 0.2s' }}
+                style={{ width: '100%', padding: '12px 14px', borderRadius: '10px', border: '1px solid #cbd5e1', fontSize: '16px', color: '#0f172a', backgroundColor: '#fff', outline: 'none', transition: 'border-color 0.2s' }}
                 onFocus={(e) => e.target.style.borderColor = '#ea580c'}
                 onBlur={(e) => e.target.style.borderColor = '#cbd5e1'}
               />
@@ -175,7 +181,7 @@ function LoginForm() {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  style={{ width: '100%', padding: '12px 14px', borderRadius: '10px', border: '1px solid #cbd5e1', fontSize: '15px', color: '#0f172a', backgroundColor: '#fff', outline: 'none', transition: 'border-color 0.2s' }}
+                  style={{ width: '100%', padding: '12px 14px', borderRadius: '10px', border: '1px solid #cbd5e1', fontSize: '16px', color: '#0f172a', backgroundColor: '#fff', outline: 'none', transition: 'border-color 0.2s' }}
                   onFocus={(e) => e.target.style.borderColor = '#ea580c'}
                   onBlur={(e) => e.target.style.borderColor = '#cbd5e1'}
                 />

@@ -14,6 +14,12 @@ const inter = localFont({
   display: "swap",
 });
 
+export const viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+};
+
 export function generateMetadata() {
   const isProd = isCanonicalProductionEnv();
 

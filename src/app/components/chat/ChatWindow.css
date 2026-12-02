@@ -1,0 +1,240 @@
+/* Shared responsive chat layout for Owner Inbox & Finder Chat */
+
+.b2m-chat-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  width: 100%;
+  min-width: 0;
+  background: #fff;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid #e8ecf1;
+}
+
+.b2m-chat-header {
+  padding: 16px 20px;
+  border-bottom: 1px solid #e8ecf1;
+  background: #fafbfc;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.b2m-chat-header-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.b2m-chat-title-wrap {
+  min-width: 0;
+}
+
+.b2m-chat-title {
+  margin: 0 0 4px;
+  font-size: 1.1rem;
+  color: #1a2744;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.b2m-chat-back-btn {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+  color: #1a2744;
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 0;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.b2m-chat-back-btn:hover {
+  background: #f1f5f9;
+  border-color: #cbd5e1;
+}
+
+.b2m-chat-header-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.b2m-chat-messages {
+  flex: 1;
+  min-height: 0;
+  padding: 20px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  background: #f8f9fb;
+}
+
+.b2m-chat-bubble {
+  max-width: 75%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.b2m-chat-composer {
+  padding: 16px;
+  padding-bottom: max(16px, env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid #e8ecf1;
+  background: #fff;
+  flex-shrink: 0;
+}
+
+.b2m-chat-form {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+
+.b2m-chat-icon-btn {
+  padding: 0;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1px solid #e8ecf1;
+  background: #f8f9fb;
+  cursor: pointer;
+  font-size: 1.05rem;
+}
+
+.b2m-chat-input-wrap {
+  flex: 1;
+  min-width: 0;
+  position: relative;
+}
+
+.b2m-chat-input {
+  width: 100%;
+  min-width: 0;
+  padding: 11px 16px;
+  border-radius: 24px;
+  border: 1px solid #d0d5dd;
+  font-size: 16px;
+  line-height: 1.35;
+  color: #1a2744;
+  background: #fff;
+  outline: none;
+}
+
+.b2m-chat-input:focus {
+  border-color: var(--orange, #e8642c);
+}
+
+.b2m-chat-send-btn {
+  border: none;
+  border-radius: 24px;
+  padding: 0 24px;
+  height: 44px;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: #fff;
+  flex-shrink: 0;
+  transition: all 0.2s;
+}
+
+@media (max-width: 768px) {
+  .b2m-chat-shell.b2m-chat-owner-mobile {
+    border-radius: 0;
+    border: none;
+  }
+
+  .b2m-chat-back-btn {
+    display: inline-flex;
+  }
+
+  .b2m-chat-header {
+    padding: 12px 14px;
+    gap: 8px;
+  }
+
+  .b2m-chat-title {
+    font-size: 1rem;
+    margin-bottom: 2px;
+  }
+
+  .b2m-chat-messages {
+    padding: 14px 12px;
+    gap: 12px;
+  }
+
+  .b2m-chat-bubble {
+    max-width: 85%;
+  }
+
+  .b2m-chat-composer {
+    padding: 10px 12px;
+    padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
+  }
+
+  .b2m-chat-form {
+    gap: 8px;
+  }
+
+  .b2m-chat-icon-btn {
+    width: 38px;
+    height: 38px;
+    font-size: 1rem;
+  }
+
+  .b2m-chat-input {
+    padding: 9px 12px;
+  }
+
+  .b2m-chat-send-btn {
+    padding: 0 16px;
+    height: 40px;
+    font-size: 0.88rem;
+  }
+}
+
+@media (max-width: 360px) {
+  .b2m-chat-header {
+    padding: 10px 10px;
+  }
+
+  .b2m-chat-composer {
+    padding: 8px 8px;
+    padding-bottom: max(10px, env(safe-area-inset-bottom, 0px));
+  }
+
+  .b2m-chat-form {
+    gap: 6px;
+  }
+
+  .b2m-chat-icon-btn {
+    width: 34px;
+    height: 34px;
+    font-size: 0.95rem;
+  }
+
+  .b2m-chat-send-btn {
+    padding: 0 12px;
+    height: 38px;
+    font-size: 0.84rem;
+  }
+}

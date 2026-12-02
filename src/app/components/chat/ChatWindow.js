@@ -4,6 +4,7 @@ import { useState, useEffect, useRef } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import Link from 'next/link';
 import { getLatestDisplayedFinderMessage } from '@/lib/owner-notifications';
+import './ChatWindow.css';
 
 export default function ChatWindow({
   tagId,
@@ -12,6 +13,8 @@ export default function ChatWindow({
   finderSessionId,
   ownerName,
   onFinderMessagesRendered,
+  onBack,
+  chatTitle,
 }) {
   const [messages, setMessages] = useState([]);
   const [inputText, setInputText] = useState('');
@@ -187,6 +190,20 @@ export default function ChatWindow({
     }, 100);
   };
 
+  // Keep latest messages visible when the iOS/mobile software keyboard resizes the visual viewport
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.visualViewport) return undefined;
+    const handleViewportResize = () => {
+      if (scrollRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      }
+    };
+    window.visualViewport.addEventListener('resize', handleViewportResize);
+    return () => {
+      window.visualViewport.removeEventListener('resize', handleViewportResize);
+    };
+  }, []);
+
   const handleSend = async (e) => {
     e.preventDefault();
     if (!inputText.trim() || sessionStatus === 'closed') return;
@@ -324,36 +341,55 @@ export default function ChatWindow({
 
   if (loading) return <div className="dash-loading"><div className="dash-spinner"/></div>;
 
+  const resolvedHeaderTitle =
+    userRole === 'finder'
+      ? `Chat with ${ownerName}`
+      : (chatTitle || 'Chat with Finder');
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: '#fff', borderRadius: '16px', overflow: 'hidden', border: '1px solid #e8ecf1' }}>
+    <div className={`b2m-chat-shell${userRole === 'owner' ? ' b2m-chat-owner-mobile' : ''}`}>
       
       {/* Header */}
-      <div style={{ padding: '16px 20px', borderBottom: '1px solid #e8ecf1', background: '#fafbfc', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <div>
-          <h3 style={{ margin: '0 0 4px', fontSize: '1.1rem', color: '#1a2744' }}>
-            {userRole === 'finder' ? `Chat with ${ownerName}` : 'Chat with Finder'}
-          </h3>
-          <span style={{ fontSize: '0.8rem', color: sessionStatus === 'closed' ? '#888' : '#16a34a', display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <span style={{ width: '8px', height: '8px', background: sessionStatus === 'closed' ? '#888' : '#16a34a', borderRadius: '50%', display: 'inline-block' }}></span>
-            {sessionStatus === 'closed' ? 'Conversation Closed' : 'Secure Private Session'}
-          </span>
+      <div className="b2m-chat-header">
+        <div className="b2m-chat-header-left">
+          {typeof onBack === 'function' && (
+            <button
+              type="button"
+              onClick={onBack}
+              className="b2m-chat-back-btn"
+              aria-label="Back to conversations"
+            >
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <polyline points="15 18 9 12 15 6" />
+              </svg>
+            </button>
+          )}
+          <div className="b2m-chat-title-wrap">
+            <h3 className="b2m-chat-title">
+              {resolvedHeaderTitle}
+            </h3>
+            <span style={{ fontSize: '0.8rem', color: sessionStatus === 'closed' ? '#888' : '#16a34a', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <span style={{ width: '8px', height: '8px', background: sessionStatus === 'closed' ? '#888' : '#16a34a', borderRadius: '50%', display: 'inline-block', flexShrink: 0 }}></span>
+              {sessionStatus === 'closed' ? 'Conversation Closed' : 'Secure Private Session'}
+            </span>
+          </div>
         </div>
-        <div style={{ display: 'flex', gap: '8px' }}>
+        <div className="b2m-chat-header-actions">
           {userRole === 'finder' && (
-            <Link href={`/scan/${tagId}`} className="btn btn-outline" style={{ padding: '6px 12px', fontSize: '0.8rem' }}>
+            <Link href={`/scan/${tagId}`} className="btn btn-outline" style={{ padding: '6px 12px', fontSize: '0.8rem', whiteSpace: 'nowrap' }}>
               Back to Profile
             </Link>
           )}
           {userRole === 'owner' && sessionStatus === 'active' && !showConfirmClose && (
-            <button onClick={() => setShowConfirmClose(true)} className="btn btn-outline" style={{ padding: '6px 12px', fontSize: '0.8rem', color: '#ef4444', borderColor: '#fee2e2' }}>
-              End Conversation
+            <button onClick={() => setShowConfirmClose(true)} className="btn btn-outline" style={{ padding: '6px 10px', fontSize: '0.78rem', color: '#ef4444', borderColor: '#fee2e2', whiteSpace: 'nowrap' }}>
+              End Chat
             </button>
           )}
         </div>
       </div>
 
       {/* Messages Area */}
-      <div ref={scrollRef} style={{ flex: 1, padding: '20px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '16px', background: '#f8f9fb' }}>
+      <div ref={scrollRef} className="b2m-chat-messages">
         
         {/* Custom Confirmation Prompt for Owner */}
         {showConfirmClose && (
@@ -395,8 +431,7 @@ export default function ChatWindow({
                 <span style={{ fontSize: '0.7rem', color: '#aaa', marginBottom: '4px', margin: isMe ? '0 4px 0 0' : '0 0 0 4px' }}>
                   {msg.sender_type === 'owner' ? ownerName : 'Finder'} · {new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                 </span>
-                <div style={{
-                  maxWidth: '75%',
+                <div className="b2m-chat-bubble" style={{
                   padding: msg.type === 'photo' ? '4px' : '12px 16px',
                   borderRadius: '16px',
                   lineHeight: 1.4,
@@ -490,43 +525,41 @@ export default function ChatWindow({
 
       {/* Input Area */}
       {sessionStatus === 'active' && (
-        <div style={{ padding: '16px', borderTop: '1px solid #e8ecf1', background: '#fff' }}>
+        <div className="b2m-chat-composer">
           
           <input type="file" accept="image/*" ref={fileInputRef} onChange={handlePhotoUpload} style={{ display: 'none' }} />
 
-          <form onSubmit={handleSend} style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
+          <form onSubmit={handleSend} className="b2m-chat-form">
             
-            <button type="button" onClick={() => fileInputRef.current?.click()} className="btn btn-outline" style={{ padding: '0', width: '42px', height: '42px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, border: '1px solid #e8ecf1', background: '#f8f9fb' }} title="Send Photo">
+            <button type="button" onClick={() => fileInputRef.current?.click()} className="btn btn-outline b2m-chat-icon-btn" title="Send Photo" aria-label="Send Photo">
               📷
             </button>
 
-            <button type="button" onClick={handleSendLocation} className="btn btn-outline" style={{ padding: '0', width: '42px', height: '42px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, border: '1px solid #e8ecf1', background: '#f8f9fb' }} title="Share Location">
+            <button type="button" onClick={handleSendLocation} className="btn btn-outline b2m-chat-icon-btn" title="Share Location" aria-label="Share Location">
               📍
             </button>
 
-            <div style={{ flex: 1, position: 'relative' }}>
+            <div className="b2m-chat-input-wrap">
               <input
                 type="text"
                 value={inputText}
                 onChange={e => setInputText(e.target.value)}
+                onFocus={scrollToBottom}
                 placeholder={uploadingMedia ? "Sending..." : "Type your message..."}
                 disabled={uploadingMedia}
-                style={{ width: '100%', padding: '12px 16px', borderRadius: '24px', border: '1px solid #d0d5dd', fontSize: '0.95rem', outline: 'none' }}
+                className="b2m-chat-input"
               />
             </div>
             
-            <button type="submit" disabled={!inputText.trim() || uploadingMedia} style={{
-              background: inputText.trim() ? 'var(--navy)' : '#e8ecf1',
-              color: '#fff',
-              border: 'none',
-              borderRadius: '24px',
-              padding: '0 24px',
-              height: '46px',
-              fontSize: '0.95rem',
-              fontWeight: '600',
-              cursor: inputText.trim() ? 'pointer' : 'default',
-              transition: 'all 0.2s'
-            }}>
+            <button
+              type="submit"
+              disabled={!inputText.trim() || uploadingMedia}
+              className="b2m-chat-send-btn"
+              style={{
+                background: inputText.trim() ? 'var(--navy)' : '#e8ecf1',
+                cursor: inputText.trim() ? 'pointer' : 'default',
+              }}
+            >
               Send
             </button>
           </form>

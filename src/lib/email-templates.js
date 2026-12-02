@@ -874,9 +874,8 @@ const GENERIC_MESSAGE_KIND_LABELS = {
  * Intentionally excludes children's/assigned names, medical info, personal phone
  * numbers, raw messages, private photos/URLs, and GPS coordinates.
  */
-export function buildOwnerScanAlertEmail({ tagType, scannedAt } = {}, options = {}) {
+export function buildOwnerScanAlertEmail({ tagType } = {}, options = {}) {
   const typeLabel = GENERIC_TAG_TYPE_LABELS[tagType] || 'Smart Tag';
-  const scanTime = formatDate(scannedAt || new Date().toISOString());
   const alertsUrl = `${getAppUrl(options)}/dashboard/alerts`;
 
   const subject = 'Your Back2Me tag has been scanned!';
@@ -893,8 +892,7 @@ export function buildOwnerScanAlertEmail({ tagType, scannedAt } = {}, options = 
             Scan Summary
           </div>
           <div style="font-size:14px;color:${BRAND.textDark};line-height:1.7;">
-            <strong>Tag Type:</strong> ${escapeHtml(typeLabel)}<br/>
-            <strong>Detected:</strong> ${escapeHtml(scanTime)}
+            <strong>Tag Type:</strong> ${escapeHtml(typeLabel)}
           </div>
         </td>
       </tr>
@@ -927,7 +925,6 @@ export function buildOwnerScanAlertEmail({ tagType, scannedAt } = {}, options = 
     '',
     'One of your registered Back2Me Global tags was just scanned.',
     `Tag Type: ${typeLabel}`,
-    `Detected: ${scanTime}`,
     '',
     `Sign in to view Scan Alerts: ${alertsUrl}`,
     '',
@@ -944,12 +941,11 @@ export function buildOwnerScanAlertEmail({ tagType, scannedAt } = {}, options = 
  * numbers, raw message text, private photos/media URLs, and GPS coordinates.
  */
 export function buildOwnerNewMessageAlertEmail(
-  { tagType, sessionId, messageType, sentAt } = {},
+  { tagType, sessionId, messageType } = {},
   options = {}
 ) {
   const typeLabel = GENERIC_TAG_TYPE_LABELS[tagType] || 'Smart Tag';
   const kindLabel = GENERIC_MESSAGE_KIND_LABELS[messageType] || 'New message';
-  const messageTime = formatDate(sentAt || new Date().toISOString());
   const chatUrl = sessionId
     ? `${getAppUrl(options)}/dashboard/chat?session=${encodeURIComponent(sessionId)}`
     : `${getAppUrl(options)}/dashboard/chat`;
@@ -969,8 +965,7 @@ export function buildOwnerNewMessageAlertEmail(
           </div>
           <div style="font-size:14px;color:${BRAND.textDark};line-height:1.7;">
             <strong>Tag Type:</strong> ${escapeHtml(typeLabel)}<br/>
-            <strong>Activity:</strong> ${escapeHtml(kindLabel)}<br/>
-            <strong>Received:</strong> ${escapeHtml(messageTime)}
+            <strong>Activity:</strong> ${escapeHtml(kindLabel)}
           </div>
         </td>
       </tr>
@@ -1004,7 +999,6 @@ export function buildOwnerNewMessageAlertEmail(
     'Someone who scanned one of your registered Back2Me Global tags sent you a message in your private recovery chat.',
     `Tag Type: ${typeLabel}`,
     `Activity: ${kindLabel}`,
-    `Received: ${messageTime}`,
     '',
     `Sign in to open Inbox (Chats): ${chatUrl}`,
     '',
