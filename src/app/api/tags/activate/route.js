@@ -60,13 +60,29 @@ export async function GET(request) {
       );
     }
 
-    const { data: tag, error: tagError } = await adminSupabase
-      .from('tags')
-      .select('qr_code, status')
-      .eq('id', id)
-      .maybeSingle();
+    let tag = null;
+    let tagError = null;
+    try {
+      const lookupRes = await adminSupabase
+        .from('tags')
+        .select('qr_code, status')
+        .eq('id', id)
+        .maybeSingle();
+      tag = lookupRes?.data ?? null;
+      tagError = lookupRes?.error ?? null;
+    } catch (err) {
+      tagError = err;
+    }
 
-    if (tagError || !tag || !UNACTIVATED_STATUSES.includes(tag.status)) {
+    if (tagError) {
+      console.error('[tags/activate GET] Tag lookup error:', tagError?.message || tagError);
+      return NextResponse.json(
+        { error: 'Unable to look up this tag right now. Please try again in a moment.' },
+        { status: 503, headers: { 'Retry-After': '15' } }
+      );
+    }
+
+    if (!tag || !UNACTIVATED_STATUSES.includes(tag.status)) {
       await recordSharedQrScanMiss(`activate:${user.id}:${ip}`, id, {
         supabase: adminSupabase,
         missBucket: 'tag-activate-misses',

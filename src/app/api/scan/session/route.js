@@ -58,11 +58,27 @@ export async function POST(request) {
       return NextResponse.json({ error: 'Valid tag identifier is required.' }, { status: 400 });
     }
 
-    const { data: tag, error: tagErr } = await adminSupabase
-      .rpc('get_public_tag_scan', { p_identifier: rawIdentifier })
-      .maybeSingle();
+    let tag = null;
+    let tagErr = null;
+    try {
+      const lookupRes = await adminSupabase
+        .rpc('get_public_tag_scan', { p_identifier: rawIdentifier })
+        .maybeSingle();
+      tag = lookupRes?.data ?? null;
+      tagErr = lookupRes?.error ?? null;
+    } catch (err) {
+      tagErr = err;
+    }
 
-    if (tagErr || !tag) {
+    if (tagErr) {
+      console.error('[scan/session] Tag lookup error:', tagErr?.message || tagErr);
+      return NextResponse.json(
+        { error: 'Unable to verify this tag right now. Please try again in a moment.' },
+        { status: 503, headers: { 'Retry-After': '15' } }
+      );
+    }
+
+    if (!tag) {
       await recordSharedQrScanMiss(ip, rawIdentifier, {
         supabase: adminSupabase,
         missLimit: DEFAULT_QR_MISS_LIMIT,

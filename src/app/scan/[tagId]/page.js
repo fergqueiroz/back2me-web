@@ -48,11 +48,31 @@ export default async function ScanPage({ params }) {
   }
 
   // 1. Server-side-only single-tag RPC lookup (never exposes raw phone, user_id, order_id, or non-active personal data)
-  const { data: tag, error } = await adminSupabase
-    .rpc('get_public_tag_scan', { p_identifier: tagId })
-    .maybeSingle();
+  let tag = null;
+  let lookupError = null;
+  try {
+    const res = await adminSupabase
+      .rpc('get_public_tag_scan', { p_identifier: tagId })
+      .maybeSingle();
+    tag = res?.data ?? null;
+    lookupError = res?.error ?? null;
+  } catch (err) {
+    lookupError = err;
+  }
 
-  if (error || !tag) {
+  if (lookupError) {
+    console.error('[scan/page] Tag lookup error:', lookupError?.message || lookupError);
+    return (
+      <div className="scan-public-page">
+        <div className="scan-container text-center">
+          <h2>Temporarily unavailable</h2>
+          <p>We could not verify this tag right now. Please wait a moment and scan again.</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!tag) {
     await recordSharedQrScanMiss(clientIp, tagId, {
       supabase: adminSupabase,
       missLimit: DEFAULT_QR_MISS_LIMIT,

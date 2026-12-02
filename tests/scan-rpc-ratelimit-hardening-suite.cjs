@@ -434,6 +434,188 @@ async function main() {
     assert.equal(ok.data.qrCode, 'B2M-UNACT-0001');
   });
 
+  await test('TRANSIENT-DB-ERROR-SCAN-SESSION', 'POST /api/scan/session returns 503 with 0 misses on DB error/throw, 404 + miss on nonexistent QR, and 200 on valid QR', async () => {
+    const db = createMockSharedRateLimitDb();
+    let mode = 'db_error'; // 'db_error' | 'throw_error' | 'not_found' | 'valid'
+    let recordedMisses = 0;
+
+    const sessionRoute = loadRouteModuleWithMocks(
+      'src/app/api/scan/session/route.js',
+      {
+        'next/server': {
+          NextResponse: {
+            json: (data, init = {}) => ({
+              status: init.status || 200,
+              headers: init.headers || {},
+              data,
+              cookies: { set: () => {} },
+            }),
+          },
+          after: () => {},
+        },
+        'next/headers': {
+          cookies: async () => ({ get: () => undefined }),
+        },
+        '@/lib/supabase/server': {
+          createAdminClient: () => ({
+            rpc: (fn, args) => {
+              if (fn === 'get_public_tag_scan') {
+                return {
+                  maybeSingle: async () => {
+                    if (mode === 'db_error') return { data: null, error: { message: 'PostgREST transient timeout' } };
+                    if (mode === 'throw_error') throw new Error('ECONNRESET');
+                    if (mode === 'not_found') return { data: null, error: null };
+                    return {
+                      data: {
+                        id: '11111111-1111-4111-8111-111111111111',
+                        qr_code: 'B2M-DEV-0001',
+                        type: 'wristband',
+                        status: 'active',
+                        owner_first_name: 'Alex',
+                      },
+                      error: null,
+                    };
+                  },
+                };
+              }
+              return db.rpc(fn, args);
+            },
+          }),
+        },
+        '@/lib/email-service': { sendOwnerScanAlertEmail: async () => {} },
+        '@/lib/finder-session': {
+          ...finderSession,
+          signFinderSession: (payload) => finderSession.signFinderSession(payload, TEST_SECRET),
+          verifyFinderSession: (tok) => finderSession.verifyFinderSession(tok, { secret: TEST_SECRET }),
+        },
+        '@/lib/rate-limit': {
+          ...rateLimit,
+          checkSharedQrScanAllowed: (k, opts) => rateLimit.checkSharedQrScanAllowed(k, { ...opts, secret: TEST_SECRET }),
+          recordSharedQrScanMiss: async (k, id, opts) => {
+            recordedMisses++;
+            return rateLimit.recordSharedQrScanMiss(k, id, { ...opts, secret: TEST_SECRET });
+          },
+        },
+      },
+      ['POST']
+    );
+
+    const makePost = (identifier) => ({
+      headers: new Map([['x-vercel-forwarded-for', '198.51.100.71']]),
+      json: async () => ({ identifier, recordScan: false }),
+    });
+
+    // 1. Returned DB error -> 503, Retry-After present, ZERO misses recorded
+    mode = 'db_error';
+    const rErr = await sessionRoute.POST(makePost('B2M-DEV-0001'));
+    assert.equal(rErr.status, 503);
+    assert.ok(rErr.headers['Retry-After'], '503 response must include Retry-After');
+    assert.equal(recordedMisses, 0, 'DB error must NOT record an enumeration miss');
+
+    // 2. Thrown network error -> 503, ZERO misses recorded
+    mode = 'throw_error';
+    const rThrow = await sessionRoute.POST(makePost('B2M-DEV-0001'));
+    assert.equal(rThrow.status, 503);
+    assert.equal(recordedMisses, 0, 'Thrown DB lookup error must NOT record an enumeration miss');
+
+    // 3. Genuinely missing QR -> 404 AND records 1 enumeration miss
+    mode = 'not_found';
+    const rMiss = await sessionRoute.POST(makePost('B2M-DOES-NOT-EXIST'));
+    assert.equal(rMiss.status, 404);
+    assert.equal(recordedMisses, 1, 'Genuinely missing QR must record an enumeration miss');
+
+    // 4. Valid active QR -> 200 and does not record any miss
+    mode = 'valid';
+    const rOk = await sessionRoute.POST(makePost('B2M-DEV-0001'));
+    assert.equal(rOk.status, 200);
+    assert.equal(rOk.data.ok, true);
+    assert.equal(rOk.data.ownerFirstName, 'Alex');
+    assert.equal(recordedMisses, 1);
+  });
+
+  await test('TRANSIENT-DB-ERROR-ACTIVATE-AND-SCAN-PAGE', 'GET /api/tags/activate and /scan/[tagId] separate DB lookup errors (503 / retry, 0 misses) from genuinely invalid IDs (404 + miss)', async () => {
+    const db = createMockSharedRateLimitDb();
+    let mode = 'db_error';
+    let recordedMisses = 0;
+    const TAG_UNACT = '11111111-1111-4111-8111-111111111111';
+
+    const activateRoute = loadRouteModuleWithMocks(
+      'src/app/api/tags/activate/route.js',
+      {
+        'next/server': {
+          NextResponse: { json: (data, init = {}) => ({ status: init.status || 200, headers: init.headers || {}, data }) },
+        },
+        '@/lib/supabase/server': {
+          createClient: async () => ({
+            auth: { getUser: async () => ({ data: { user: { id: 'owner-1' } }, error: null }) },
+          }),
+          createAdminClient: () => ({
+            rpc: (fn, args) => db.rpc(fn, args),
+            from: () => ({
+              select: () => ({
+                eq: () => ({
+                  maybeSingle: async () => {
+                    if (mode === 'db_error') return { data: null, error: { message: 'DB read timeout' } };
+                    if (mode === 'throw_error') throw new Error('socket hang up');
+                    if (mode === 'not_found') return { data: null, error: null };
+                    return { data: { qr_code: 'B2M-UNACT-0002', status: 'shipped' }, error: null };
+                  },
+                }),
+              }),
+            }),
+          }),
+        },
+        '@/lib/finder-session': finderSession,
+        '@/lib/rate-limit': {
+          ...rateLimit,
+          checkSharedQrScanAllowed: (k, opts) => rateLimit.checkSharedQrScanAllowed(k, { ...opts, secret: TEST_SECRET }),
+          recordSharedQrScanMiss: async (k, id, opts) => {
+            recordedMisses++;
+            return rateLimit.recordSharedQrScanMiss(k, id, { ...opts, secret: TEST_SECRET });
+          },
+        },
+      },
+      ['GET', 'POST']
+    );
+
+    const makeGet = (id) => ({
+      url: `http://localhost:3000/api/tags/activate?id=${encodeURIComponent(id)}`,
+      headers: new Map([['x-vercel-forwarded-for', '198.51.100.72']]),
+    });
+
+    mode = 'db_error';
+    const rErr = await activateRoute.GET(makeGet(TAG_UNACT));
+    assert.equal(rErr.status, 503);
+    assert.ok(rErr.headers['Retry-After']);
+    assert.equal(recordedMisses, 0);
+
+    mode = 'throw_error';
+    const rThrow = await activateRoute.GET(makeGet(TAG_UNACT));
+    assert.equal(rThrow.status, 503);
+    assert.equal(recordedMisses, 0);
+
+    mode = 'not_found';
+    const rMiss = await activateRoute.GET(makeGet(TAG_UNACT));
+    assert.equal(rMiss.status, 404);
+    assert.equal(recordedMisses, 1);
+
+    mode = 'valid';
+    const rOk = await activateRoute.GET(makeGet(TAG_UNACT));
+    assert.equal(rOk.status, 200);
+    assert.equal(rOk.data.qrCode, 'B2M-UNACT-0002');
+    assert.equal(recordedMisses, 1);
+
+    // Static contract on /scan/[tagId]/page.js: lookupError handled BEFORE !tag with friendly retry and zero miss recording
+    const scanPage = readSource('src/app/scan/[tagId]/page.js');
+    assert.ok(!scanPage.includes('if (error || !tag)'), 'Scan page must not conflate DB errors with missing tags');
+    const errIdx = scanPage.indexOf('if (lookupError)');
+    const notFoundIdx = scanPage.indexOf('if (!tag)');
+    assert.ok(errIdx > 0 && notFoundIdx > errIdx, 'Scan page must handle lookupError before checking !tag');
+    const errBlock = scanPage.slice(errIdx, notFoundIdx);
+    assert.ok(errBlock.includes('Temporarily unavailable'), 'Scan page must show friendly retry message on DB lookup error');
+    assert.ok(!errBlock.includes('recordSharedQrScanMiss') && !errBlock.includes('notFound('), 'Scan page must NOT record a miss or return 404 on DB lookup error');
+  });
+
   // ── 4. Generic Metadata, Zero Browser RPCs & Route Preservation ───────────
   console.log('\n── 4. Generic Scan Metadata & Route Isolation Contracts ──');
 
