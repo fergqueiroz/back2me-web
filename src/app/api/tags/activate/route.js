@@ -2,10 +2,86 @@ import { createClient } from '@/lib/supabase/server';
 import { createAdminClient } from '@/lib/supabase/server';
 import { NextResponse } from 'next/server';
 import {
+  isUuid,
   extractTagPhotoStoragePath,
   isTagPhotoPathOwnedBy,
   buildTagPhotoProxyUrl,
 } from '@/lib/finder-session';
+import {
+  getClientIp,
+  checkSharedQrScanAllowed,
+  recordSharedQrScanMiss,
+} from '@/lib/rate-limit';
+
+const UNACTIVATED_STATUSES = ['unregistered', 'generated', 'manufactured', 'in_stock', 'sold', 'shipped'];
+
+/**
+ * Authenticated, rate-limited UUID -> QR code resolver for legacy camera-scanned
+ * activation QR codes. Strictly resolves ONLY unactivated tags so active/other
+ * owners' tags can never be enumerated.
+ */
+export async function GET(request) {
+  try {
+    const supabase = await createClient();
+    const { data: { user }, error: authError } = await supabase.auth.getUser();
+    if (authError || !user) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const { searchParams } = new URL(request.url);
+    const id = String(searchParams.get('id') || '').trim();
+    if (!isUuid(id)) {
+      return NextResponse.json({ error: 'Valid tag UUID is required.' }, { status: 400 });
+    }
+
+    const adminSupabase = createAdminClient();
+    const ip = getClientIp(request.headers);
+    const gate = await checkSharedQrScanAllowed(`activate:${user.id}:${ip}`, {
+      supabase: adminSupabase,
+      bucket: 'tag-activate-resolve',
+      limit: 30,
+      windowSeconds: 300,
+      missBucket: 'tag-activate-misses',
+      missLimit: 10,
+    });
+
+    if (!gate.allowed) {
+      const isUnavailable = gate.reason === 'rate_limit_service_unavailable';
+      return NextResponse.json(
+        {
+          error: isUnavailable
+            ? 'Tag lookup is temporarily unavailable. Please try again in a moment.'
+            : 'Too many lookup requests. Please wait a moment.',
+        },
+        {
+          status: gate.statusCode || (isUnavailable ? 503 : 429),
+          headers: { 'Retry-After': String(gate.retryAfterSeconds) },
+        }
+      );
+    }
+
+    const { data: tag, error: tagError } = await adminSupabase
+      .from('tags')
+      .select('qr_code, status')
+      .eq('id', id)
+      .maybeSingle();
+
+    if (tagError || !tag || !UNACTIVATED_STATUSES.includes(tag.status)) {
+      await recordSharedQrScanMiss(`activate:${user.id}:${ip}`, id, {
+        supabase: adminSupabase,
+        missBucket: 'tag-activate-misses',
+        missLimit: 10,
+        missWindowSeconds: 600,
+      });
+      return NextResponse.json({ error: 'Unactivated tag not found.' }, { status: 404 });
+    }
+
+    return NextResponse.json({ qrCode: tag.qr_code });
+  } catch (err) {
+    console.error('[tags/activate GET] Error:', err);
+    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+  }
+}
 
 export async function POST(request) {
   try {

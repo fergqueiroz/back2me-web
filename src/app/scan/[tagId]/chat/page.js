@@ -2,7 +2,6 @@
 
 import { useState, useEffect } from 'react';
 import { useParams } from 'next/navigation';
-import { createClient } from '@/lib/supabase/client';
 import ChatWindow from '@/app/components/chat/ChatWindow';
 
 export default function FinderChatPage() {
@@ -10,42 +9,39 @@ export default function FinderChatPage() {
   const [tag, setTag] = useState(null);
   const [sessionReady, setSessionReady] = useState(false);
   const [loadError, setLoadError] = useState('');
-  const supabase = createClient();
 
   useEffect(() => {
     let active = true;
 
     async function init() {
-      const { data: tagData } = await supabase
-        .rpc('get_public_tag_scan', { p_identifier: params.tagId })
-        .maybeSingle();
+      try {
+        const res = await fetch('/api/scan/session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin',
+          body: JSON.stringify({ identifier: params.tagId, recordScan: false }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!active) return;
 
-      if (!active) return;
-      if (!tagData) {
-        setLoadError('Tag not found.');
-        return;
-      }
-
-      setTag(tagData);
-
-      if (tagData.status === 'active') {
-        try {
-          const res = await fetch('/api/scan/session', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'same-origin',
-            body: JSON.stringify({ identifier: tagData.id, recordScan: false }),
-          });
-          if (!active) return;
-          if (!res.ok) {
-            const errData = await res.json().catch(() => ({}));
-            setLoadError(errData.error || 'Could not initialize secure chat session.');
-            return;
-          }
-          setSessionReady(true);
-        } catch {
-          if (active) setLoadError('Could not initialize secure chat session.');
+        if (res.status === 403 && data?.status) {
+          setTag({ id: params.tagId, status: data.status, owner_first_name: 'The Owner' });
+          return;
         }
+
+        if (!res.ok || !data?.tagId) {
+          setLoadError(data.error || 'Tag not found.');
+          return;
+        }
+
+        setTag({
+          id: data.tagId,
+          status: data.status || 'active',
+          owner_first_name: data.ownerFirstName || 'The Owner',
+        });
+        setSessionReady(true);
+      } catch {
+        if (active) setLoadError('Could not initialize secure chat session.');
       }
     }
 

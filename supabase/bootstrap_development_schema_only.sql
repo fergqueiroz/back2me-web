@@ -82,6 +82,7 @@ BEGIN
        'payment_fulfillment_locks',
        'profiles',
        'scan_events',
+       'scan_rate_limits',
        'shipments',
        'tags'
      );
@@ -429,8 +430,23 @@ CREATE TABLE public.notification_email_cooldowns (
   CONSTRAINT notification_email_cooldowns_type_check CHECK ((notification_type = ANY (ARRAY['owner_scan_alert'::text, 'owner_message_alert'::text])))
 );
 
+-- 2.16 scan_rate_limits (shared PostgreSQL rate limiting; service_role only; zero raw IPs/QRs)
+CREATE TABLE public.scan_rate_limits (
+  bucket text NOT NULL,
+  key_hash text NOT NULL,
+  hit_count integer DEFAULT 0 NOT NULL,
+  missed_hashes text[] DEFAULT '{}'::text[] NOT NULL,
+  window_started_at timestamp with time zone DEFAULT now() NOT NULL,
+  window_expires_at timestamp with time zone NOT NULL,
+  updated_at timestamp with time zone DEFAULT now() NOT NULL,
+  CONSTRAINT scan_rate_limits_pkey PRIMARY KEY (bucket, key_hash),
+  CONSTRAINT scan_rate_limits_key_hash_len_check CHECK ((length(key_hash) = 64)),
+  CONSTRAINT scan_rate_limits_hit_count_check CHECK ((hit_count >= 0)),
+  CONSTRAINT scan_rate_limits_missed_hashes_bound_check CHECK ((COALESCE(array_length(missed_hashes, 1), 0) <= 50))
+);
+
 -- =============================================================================
--- 3. INDEXES (16 SECONDARY & PARTIAL UNIQUE INDEXES)
+-- 3. INDEXES (20 SECONDARY & PARTIAL UNIQUE INDEXES)
 -- =============================================================================
 CREATE INDEX idx_emergency_contacts_tag_id ON public.emergency_contacts USING btree (tag_id);
 CREATE INDEX idx_messages_scan_id ON public.messages USING btree (scan_id);
@@ -448,6 +464,7 @@ CREATE INDEX idx_owner_scan_alerts_unread ON public.owner_scan_alerts USING btre
 CREATE INDEX idx_payment_fulfillment_locks_status_expires ON public.payment_fulfillment_locks USING btree (status, lease_expires_at);
 CREATE INDEX idx_scan_events_created_at ON public.scan_events USING btree (created_at DESC);
 CREATE INDEX idx_scan_events_tag_id ON public.scan_events USING btree (tag_id);
+CREATE INDEX idx_scan_rate_limits_expires_at ON public.scan_rate_limits USING btree (window_expires_at);
 CREATE INDEX idx_tags_order_id ON public.tags USING btree (order_id);
 CREATE INDEX idx_tags_qr_code ON public.tags USING btree (qr_code);
 CREATE INDEX idx_tags_user_id ON public.tags USING btree (user_id);
@@ -951,8 +968,242 @@ BEGIN
 END;
 $function$;
 
+-- 4.13 Atomic shared QR scan rate-limit check & consume RPC (service_role only)
+CREATE OR REPLACE FUNCTION public.check_and_consume_scan_rate_limit(
+  p_bucket text,
+  p_key_hash text,
+  p_limit integer DEFAULT 60,
+  p_window_seconds integer DEFAULT 300,
+  p_miss_bucket text DEFAULT 'qr-enum-misses',
+  p_miss_limit integer DEFAULT 10
+)
+RETURNS TABLE (
+  allowed boolean,
+  reason text,
+  remaining integer,
+  retry_after_seconds integer
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_now timestamp with time zone := now();
+  v_limit integer := GREATEST(COALESCE(p_limit, 60), 1);
+  v_window_seconds integer := GREATEST(COALESCE(p_window_seconds, 300), 1);
+  v_miss_limit integer := GREATEST(COALESCE(p_miss_limit, 10), 1);
+  v_miss_count integer := 0;
+  v_miss_expires timestamp with time zone;
+  v_hit_count integer := 0;
+  v_expires_at timestamp with time zone;
+BEGIN
+  IF p_bucket IS NULL OR btrim(p_bucket) = '' THEN
+    RAISE EXCEPTION 'Invalid rate-limit bucket';
+  END IF;
+  IF p_key_hash IS NULL OR p_key_hash !~ '^[a-f0-9]{64}$' THEN
+    RAISE EXCEPTION 'Rate-limit key must be a 64-char hex HMAC digest';
+  END IF;
+
+  IF p_miss_bucket IS NOT NULL AND btrim(p_miss_bucket) <> '' THEN
+    SELECT COALESCE(array_length(s.missed_hashes, 1), 0), s.window_expires_at
+      INTO v_miss_count, v_miss_expires
+      FROM public.scan_rate_limits s
+     WHERE s.bucket = p_miss_bucket
+       AND s.key_hash = p_key_hash
+       AND s.window_expires_at > v_now;
+
+    IF FOUND AND v_miss_count >= v_miss_limit THEN
+      RETURN QUERY
+      SELECT
+        false AS allowed,
+        'qr_enumeration_blocked'::text AS reason,
+        0 AS remaining,
+        GREATEST(1, CEIL(EXTRACT(EPOCH FROM (v_miss_expires - v_now)))::integer) AS retry_after_seconds;
+      RETURN;
+    END IF;
+  END IF;
+
+  INSERT INTO public.scan_rate_limits (
+    bucket,
+    key_hash,
+    hit_count,
+    missed_hashes,
+    window_started_at,
+    window_expires_at,
+    updated_at
+  )
+  VALUES (
+    p_bucket,
+    p_key_hash,
+    1,
+    '{}'::text[],
+    v_now,
+    v_now + make_interval(secs => v_window_seconds),
+    v_now
+  )
+  ON CONFLICT (bucket, key_hash) DO UPDATE
+  SET
+    hit_count = CASE
+      WHEN public.scan_rate_limits.window_expires_at <= v_now THEN 1
+      ELSE LEAST(public.scan_rate_limits.hit_count + 1, v_limit + 1)
+    END,
+    window_started_at = CASE
+      WHEN public.scan_rate_limits.window_expires_at <= v_now THEN v_now
+      ELSE public.scan_rate_limits.window_started_at
+    END,
+    window_expires_at = CASE
+      WHEN public.scan_rate_limits.window_expires_at <= v_now THEN v_now + make_interval(secs => v_window_seconds)
+      ELSE public.scan_rate_limits.window_expires_at
+    END,
+    updated_at = v_now
+  RETURNING public.scan_rate_limits.hit_count, public.scan_rate_limits.window_expires_at
+    INTO v_hit_count, v_expires_at;
+
+  IF (EXTRACT(SECOND FROM v_now)::integer % 20) = 0 THEN
+    DELETE FROM public.scan_rate_limits
+     WHERE ctid IN (
+       SELECT ctid
+         FROM public.scan_rate_limits
+        WHERE window_expires_at < (v_now - interval '5 minutes')
+        LIMIT 100
+     );
+  END IF;
+
+  IF v_hit_count > v_limit THEN
+    RETURN QUERY
+    SELECT
+      false AS allowed,
+      'rate_limit_exceeded'::text AS reason,
+      0 AS remaining,
+      GREATEST(1, CEIL(EXTRACT(EPOCH FROM (v_expires_at - v_now)))::integer) AS retry_after_seconds;
+    RETURN;
+  END IF;
+
+  RETURN QUERY
+  SELECT
+    true AS allowed,
+    NULL::text AS reason,
+    GREATEST(0, v_limit - v_hit_count) AS remaining,
+    GREATEST(1, CEIL(EXTRACT(EPOCH FROM (v_expires_at - v_now)))::integer) AS retry_after_seconds;
+END;
+$function$;
+
+-- 4.14 Atomic shared QR enumeration miss recorder RPC (service_role only)
+CREATE OR REPLACE FUNCTION public.record_scan_enumeration_miss(
+  p_key_hash text,
+  p_identifier_hash text,
+  p_miss_limit integer DEFAULT 10,
+  p_window_seconds integer DEFAULT 600,
+  p_bucket text DEFAULT 'qr-enum-misses'
+)
+RETURNS TABLE (
+  distinct_misses integer,
+  blocked boolean,
+  retry_after_seconds integer
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_now timestamp with time zone := now();
+  v_miss_limit integer := LEAST(GREATEST(COALESCE(p_miss_limit, 10), 1), 49);
+  v_max_stored integer := LEAST(v_miss_limit + 1, 50);
+  v_window_seconds integer := GREATEST(COALESCE(p_window_seconds, 600), 1);
+  v_distinct integer := 0;
+  v_expires_at timestamp with time zone;
+BEGIN
+  IF p_bucket IS NULL OR btrim(p_bucket) = '' THEN
+    RAISE EXCEPTION 'Invalid miss bucket';
+  END IF;
+  IF p_key_hash IS NULL OR p_key_hash !~ '^[a-f0-9]{64}$' THEN
+    RAISE EXCEPTION 'Key hash must be a 64-char hex HMAC digest';
+  END IF;
+  IF p_identifier_hash IS NULL OR p_identifier_hash !~ '^[a-f0-9]{64}$' THEN
+    RAISE EXCEPTION 'Identifier hash must be a 64-char hex HMAC digest';
+  END IF;
+
+  INSERT INTO public.scan_rate_limits (
+    bucket,
+    key_hash,
+    hit_count,
+    missed_hashes,
+    window_started_at,
+    window_expires_at,
+    updated_at
+  )
+  VALUES (
+    p_bucket,
+    p_key_hash,
+    1,
+    ARRAY[p_identifier_hash],
+    v_now,
+    v_now + make_interval(secs => v_window_seconds),
+    v_now
+  )
+  ON CONFLICT (bucket, key_hash) DO UPDATE
+  SET
+    missed_hashes = CASE
+      WHEN public.scan_rate_limits.window_expires_at <= v_now THEN ARRAY[p_identifier_hash]
+      WHEN p_identifier_hash = ANY(public.scan_rate_limits.missed_hashes) THEN public.scan_rate_limits.missed_hashes
+      WHEN COALESCE(array_length(public.scan_rate_limits.missed_hashes, 1), 0) >= v_max_stored THEN public.scan_rate_limits.missed_hashes
+      ELSE array_append(public.scan_rate_limits.missed_hashes, p_identifier_hash)
+    END,
+    hit_count = CASE
+      WHEN public.scan_rate_limits.window_expires_at <= v_now THEN 1
+      WHEN p_identifier_hash = ANY(public.scan_rate_limits.missed_hashes) THEN COALESCE(array_length(public.scan_rate_limits.missed_hashes, 1), 0)
+      WHEN COALESCE(array_length(public.scan_rate_limits.missed_hashes, 1), 0) >= v_max_stored THEN COALESCE(array_length(public.scan_rate_limits.missed_hashes, 1), 0)
+      ELSE COALESCE(array_length(public.scan_rate_limits.missed_hashes, 1), 0) + 1
+    END,
+    window_started_at = CASE
+      WHEN public.scan_rate_limits.window_expires_at <= v_now THEN v_now
+      ELSE public.scan_rate_limits.window_started_at
+    END,
+    window_expires_at = CASE
+      WHEN public.scan_rate_limits.window_expires_at <= v_now THEN v_now + make_interval(secs => v_window_seconds)
+      ELSE public.scan_rate_limits.window_expires_at
+    END,
+    updated_at = v_now
+  RETURNING COALESCE(array_length(public.scan_rate_limits.missed_hashes, 1), 0), public.scan_rate_limits.window_expires_at
+    INTO v_distinct, v_expires_at;
+
+  RETURN QUERY
+  SELECT
+    v_distinct AS distinct_misses,
+    (v_distinct >= v_miss_limit) AS blocked,
+    GREATEST(1, CEIL(EXTRACT(EPOCH FROM (v_expires_at - v_now)))::integer) AS retry_after_seconds;
+END;
+$function$;
+
+-- 4.15 Bounded cleanup RPC for expired rate-limit records (service_role only)
+CREATE OR REPLACE FUNCTION public.cleanup_expired_scan_rate_limits(
+  p_batch_size integer DEFAULT 500
+)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_limit integer := LEAST(GREATEST(COALESCE(p_batch_size, 500), 1), 5000);
+  v_deleted integer := 0;
+BEGIN
+  WITH doomed AS (
+    SELECT ctid
+      FROM public.scan_rate_limits
+     WHERE window_expires_at < (now() - interval '5 minutes')
+     LIMIT v_limit
+  )
+  DELETE FROM public.scan_rate_limits
+   WHERE ctid IN (SELECT ctid FROM doomed);
+
+  GET DIAGNOSTICS v_deleted = ROW_COUNT;
+  RETURN v_deleted;
+END;
+$function$;
+
 -- =============================================================================
--- 5. ROW LEVEL SECURITY (ENABLED ON ALL 16 PUBLIC TABLES) & HARDENED POLICIES
+-- 5. ROW LEVEL SECURITY (ENABLED ON ALL 17 PUBLIC TABLES) & HARDENED POLICIES
 -- =============================================================================
 ALTER TABLE public.admin_audit_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.chat_sessions ENABLE ROW LEVEL SECURITY;
@@ -968,6 +1219,7 @@ ALTER TABLE public.owner_scan_alerts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.payment_fulfillment_locks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.scan_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.scan_rate_limits ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.shipments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.tags ENABLE ROW LEVEL SECURITY;
 
@@ -1127,11 +1379,12 @@ REVOKE ALL ON TABLE
   public.payment_fulfillment_locks,
   public.profiles,
   public.scan_events,
+  public.scan_rate_limits,
   public.shipments,
   public.tags
 FROM PUBLIC, anon, authenticated;
 
--- 6.3 service_role: full access to all 16 tables (server routes/actions/webhooks)
+-- 6.3 service_role: full access to all 17 tables (server routes/actions/webhooks)
 GRANT ALL ON TABLE
   public.admin_audit_logs,
   public.chat_sessions,
@@ -1147,6 +1400,7 @@ GRANT ALL ON TABLE
   public.payment_fulfillment_locks,
   public.profiles,
   public.scan_events,
+  public.scan_rate_limits,
   public.shipments,
   public.tags
 TO service_role;
@@ -1237,12 +1491,22 @@ GRANT EXECUTE ON FUNCTION public.protect_profile_privileged_fields() TO authenti
 REVOKE ALL ON FUNCTION public.protect_tag_lifecycle_fields() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.protect_tag_lifecycle_fields() TO authenticated, service_role;
 
--- Public single-tag lookup RPCs (callable by anon, authenticated, service_role)
-REVOKE ALL ON FUNCTION public.get_public_tag_scan(text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.get_public_tag_scan(text) TO anon, authenticated, service_role;
+-- Server-side-only single-tag lookup RPCs (strictly service_role so anon/authenticated
+-- cannot bypass application or Vercel Firewall rate limiting via direct PostgREST RPCs)
+REVOKE ALL ON FUNCTION public.get_public_tag_scan(text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_public_tag_scan(text) TO service_role;
 
-REVOKE ALL ON FUNCTION public.get_public_tag_emergency_contacts(text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.get_public_tag_emergency_contacts(text) TO anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.get_public_tag_emergency_contacts(text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.get_public_tag_emergency_contacts(text) TO service_role;
+
+REVOKE ALL ON FUNCTION public.check_and_consume_scan_rate_limit(text, text, integer, integer, text, integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.check_and_consume_scan_rate_limit(text, text, integer, integer, text, integer) TO service_role;
+
+REVOKE ALL ON FUNCTION public.record_scan_enumeration_miss(text, text, integer, integer, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.record_scan_enumeration_miss(text, text, integer, integer, text) TO service_role;
+
+REVOKE ALL ON FUNCTION public.cleanup_expired_scan_rate_limits(integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.cleanup_expired_scan_rate_limits(integer) TO service_role;
 
 REVOKE ALL ON FUNCTION public.advance_chat_session_read_watermark(uuid, uuid, uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.advance_chat_session_read_watermark(uuid, uuid, uuid) TO service_role;

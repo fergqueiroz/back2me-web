@@ -224,6 +224,27 @@ function createInMemorySupabase(seed = {}) {
     clearConcurrentSelectBarrier,
     client: {
       from: (table) => makeQuery(table),
+      rpc: (fn, args) => {
+        if (fn === 'get_public_tag_scan') {
+          const ident = String(args?.p_identifier || '').trim();
+          const match = [...tags.values()].find((t) => t.id === ident || t.qr_code === ident) || null;
+          return {
+            maybeSingle: async () => ({
+              data: match
+                ? {
+                    id: match.id,
+                    qr_code: match.qr_code,
+                    type: match.type,
+                    status: match.status,
+                    owner_first_name: 'Owner',
+                  }
+                : null,
+              error: null,
+            }),
+          };
+        }
+        throw new Error(`Unexpected RPC in mock: ${fn}`);
+      },
     },
   };
 }
@@ -434,7 +455,13 @@ async function main() {
     getClientIp: () => '127.0.0.1',
     checkQrScanAllowed: () => ({ allowed: true }),
     recordQrScanMiss: () => {},
+    checkSharedQrScanAllowed: async () => ({ allowed: true, statusCode: 200, retryAfterSeconds: 1 }),
+    recordSharedQrScanMiss: async () => ({ ok: true, blocked: false, retryAfterSeconds: 1 }),
     checkRateLimit: () => ({ allowed: true }),
+    DEFAULT_SCAN_SESSION_LIMIT: 60,
+    DEFAULT_SCAN_WINDOW_SECONDS: 300,
+    DEFAULT_QR_MISS_LIMIT: 10,
+    DEFAULT_QR_MISS_WINDOW_SECONDS: 600,
   };
 
   const mockFinderSession = {

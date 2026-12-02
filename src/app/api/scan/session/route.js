@@ -13,31 +13,42 @@ import {
 } from '@/lib/finder-session';
 import {
   getClientIp,
-  checkQrScanAllowed,
-  recordQrScanMiss,
-  checkRateLimit,
+  checkSharedQrScanAllowed,
+  recordSharedQrScanMiss,
+  DEFAULT_SCAN_SESSION_LIMIT,
+  DEFAULT_SCAN_WINDOW_SECONDS,
+  DEFAULT_QR_MISS_LIMIT,
+  DEFAULT_QR_MISS_WINDOW_SECONDS,
 } from '@/lib/rate-limit';
 
 export async function POST(request) {
   try {
     const ip = getClientIp(request.headers);
+    const adminSupabase = createAdminClient();
 
-    const scanGate = checkQrScanAllowed(ip);
-    if (!scanGate.allowed) {
-      return NextResponse.json(
-        { error: 'Too many scan requests. Please try again later.' },
-        { status: 429, headers: { 'Retry-After': String(scanGate.retryAfterSeconds) } }
-      );
-    }
-
-    const sessionLimit = checkRateLimit('scan-session', ip, {
-      limit: 20,
-      windowMs: 5 * 60 * 1000,
+    // Shared PostgreSQL-backed rate limit: separate general bucket ('qr-scan-session')
+    // prevents double-counting a single legitimate QR scan alongside /scan/[tagId],
+    // while sharing the exact same 'qr-enum-misses' enumeration block across instances.
+    const scanGate = await checkSharedQrScanAllowed(ip, {
+      supabase: adminSupabase,
+      bucket: 'qr-scan-session',
+      limit: DEFAULT_SCAN_SESSION_LIMIT,
+      windowSeconds: DEFAULT_SCAN_WINDOW_SECONDS,
+      missLimit: DEFAULT_QR_MISS_LIMIT,
     });
-    if (!sessionLimit.allowed) {
+
+    if (!scanGate.allowed) {
+      const isUnavailable = scanGate.reason === 'rate_limit_service_unavailable';
       return NextResponse.json(
-        { error: 'Too many scan session requests. Please try again later.' },
-        { status: 429, headers: { 'Retry-After': String(sessionLimit.retryAfterSeconds) } }
+        {
+          error: isUnavailable
+            ? 'Scan verification is temporarily unavailable. Please try again in a moment.'
+            : 'Too many scan requests. Please try again later.',
+        },
+        {
+          status: scanGate.statusCode || (isUnavailable ? 503 : 429),
+          headers: { 'Retry-After': String(scanGate.retryAfterSeconds) },
+        }
       );
     }
 
@@ -47,14 +58,16 @@ export async function POST(request) {
       return NextResponse.json({ error: 'Valid tag identifier is required.' }, { status: 400 });
     }
 
-    const adminSupabase = createAdminClient();
-    const lookupByUuid = isUuid(rawIdentifier);
-    const { data: tag, error: tagErr } = lookupByUuid
-      ? await adminSupabase.from('tags').select('id, qr_code, status, user_id, type').eq('id', rawIdentifier).maybeSingle()
-      : await adminSupabase.from('tags').select('id, qr_code, status, user_id, type').eq('qr_code', rawIdentifier).maybeSingle();
+    const { data: tag, error: tagErr } = await adminSupabase
+      .rpc('get_public_tag_scan', { p_identifier: rawIdentifier })
+      .maybeSingle();
 
     if (tagErr || !tag) {
-      recordQrScanMiss(ip, rawIdentifier);
+      await recordSharedQrScanMiss(ip, rawIdentifier, {
+        supabase: adminSupabase,
+        missLimit: DEFAULT_QR_MISS_LIMIT,
+        missWindowSeconds: DEFAULT_QR_MISS_WINDOW_SECONDS,
+      });
       return NextResponse.json({ error: 'Tag not found.' }, { status: 404 });
     }
 
@@ -136,21 +149,29 @@ export async function POST(request) {
         locationConsentStatus = insertedScan?.location_consent_status || 'pending';
         locationConsentAt = insertedScan?.location_consent_at || null;
 
-        if (insertedScan?.id && tag.user_id) {
-          after(async () => {
-            try {
-              await sendOwnerScanAlertEmail({
-                scanId: insertedScan.id,
-                tagId: tag.id,
-                tagType: tag.type,
-                ownerUserId: tag.user_id,
-                finderSessionId: nextPayload.sid,
-                scannedAt: insertedScan.created_at,
-              });
-            } catch (notifyErr) {
-              console.error('[scan/session] Post-response scan email error:', notifyErr?.message);
-            }
-          });
+        if (insertedScan?.id) {
+          const { data: ownerTagRow } = await adminSupabase
+            .from('tags')
+            .select('user_id')
+            .eq('id', tag.id)
+            .maybeSingle();
+
+          if (ownerTagRow?.user_id) {
+            after(async () => {
+              try {
+                await sendOwnerScanAlertEmail({
+                  scanId: insertedScan.id,
+                  tagId: tag.id,
+                  tagType: tag.type,
+                  ownerUserId: ownerTagRow.user_id,
+                  finderSessionId: nextPayload.sid,
+                  scannedAt: insertedScan.created_at,
+                });
+              } catch (notifyErr) {
+                console.error('[scan/session] Post-response scan email error:', notifyErr?.message);
+              }
+            });
+          }
         }
       }
     }
@@ -160,6 +181,7 @@ export async function POST(request) {
       authorized: true,
       tagId: tag.id,
       status: tag.status,
+      ownerFirstName: tag.owner_first_name || 'The Owner',
       scanId,
       locationConsentStatus,
       locationConsentAt,

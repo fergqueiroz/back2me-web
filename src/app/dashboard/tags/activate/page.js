@@ -55,14 +55,22 @@ function ActivateForm() {
     
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanCode);
     if (isUuid) {
-      const { data } = await supabase
-        .rpc('get_public_tag_scan', { p_identifier: cleanCode })
-        .maybeSingle();
-      if (data?.qr_code) {
-        setFormData(prev => ({ ...prev, qrCode: data.qr_code }));
-        setShowScanner(false);
-        setError('');
-        return;
+      try {
+        const res = await fetch(`/api/tags/activate?id=${encodeURIComponent(cleanCode)}`, {
+          method: 'GET',
+          credentials: 'same-origin',
+        });
+        if (res.ok) {
+          const data = await res.json().catch(() => ({}));
+          if (data?.qrCode) {
+            setFormData(prev => ({ ...prev, qrCode: data.qrCode }));
+            setShowScanner(false);
+            setError('');
+            return;
+          }
+        }
+      } catch {
+        // Fall through to raw code entry if lookup request fails
       }
     }
     

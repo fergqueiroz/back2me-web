@@ -61,9 +61,9 @@ async function main() {
   // =========================================================================
   console.log('── Suite 1: Static SQL Security & Schema Parity Checks ──');
 
-  await test('STATIC-SQL', 'Contains all 16 tables, 42 PK/UQ/FK, 24 CHECK, 19 indexes, 12 functions/RPCs, 6 triggers, 16 RLS', () => {
+  await test('STATIC-SQL', 'Contains all 17 tables, 43 PK/UQ/FK, 27 CHECK, 20 indexes, 15 functions/RPCs, 6 triggers, 17 RLS', () => {
     const tables = [...bootstrapSql.matchAll(/CREATE TABLE public\.(\w+)\s*\(/g)].map((m) => m[1]);
-    assert.equal(tables.length, 16, `Expected 16 tables, got ${tables.length}`);
+    assert.equal(tables.length, 17, `Expected 17 tables, got ${tables.length}`);
     const pk = (bootstrapSql.match(/PRIMARY KEY \(/g) || []).length;
     const uq = (bootstrapSql.match(/UNIQUE \(/g) || []).length;
     const fk = (bootstrapSql.match(/FOREIGN KEY \(/g) || []).length;
@@ -75,12 +75,12 @@ async function main() {
     const pubPols = (bootstrapSql.match(/ON public\.\w+ FOR /g) || []).length;
     const stgPols = (bootstrapSql.match(/ON storage\.objects FOR /g) || []).length;
 
-    assert.equal(pk + uq + fk, 42, `Expected 42 PK/UQ/FK, got ${pk + uq + fk}`);
-    assert.equal(ck, 24, `Expected 24 CHECK constraints, got ${ck}`);
-    assert.equal(idx, 19, `Expected 19 indexes, got ${idx}`);
-    assert.equal(fns, 12, `Expected 12 custom functions/RPCs, got ${fns}`);
+    assert.equal(pk + uq + fk, 43, `Expected 43 PK/UQ/FK, got ${pk + uq + fk}`);
+    assert.equal(ck, 27, `Expected 27 CHECK constraints, got ${ck}`);
+    assert.equal(idx, 20, `Expected 20 indexes, got ${idx}`);
+    assert.equal(fns, 15, `Expected 15 custom functions/RPCs, got ${fns}`);
     assert.equal(trgs, 6, `Expected 6 custom triggers, got ${trgs}`);
-    assert.equal(rls, 16, `Expected 16 RLS-enabled tables, got ${rls}`);
+    assert.equal(rls, 17, `Expected 17 RLS-enabled tables, got ${rls}`);
     assert.equal(pubPols, 21, `Expected 21 public RLS policies, got ${pubPols}`);
     assert.equal(stgPols, 4, `Expected 4 storage.objects owner-scoped policies, got ${stgPols}`);
   });
@@ -313,21 +313,27 @@ async function main() {
   // =========================================================================
   console.log('\n── Suite 3: Application Route & Component Security Contracts ──');
 
-  await test('CONTRACT', 'Public scan & activation pages use get_public_tag_scan RPC and never query tags directly as anon', () => {
+  await test('CONTRACT', 'Public scan & activation flows use server-side-only RPCs/APIs, generic metadata, and shared rate limiting', () => {
     const scanPage = fs.readFileSync(path.join(ROOT, 'src/app/scan/[tagId]/page.js'), 'utf8');
+    const scanLayout = fs.readFileSync(path.join(ROOT, 'src/app/scan/layout.js'), 'utf8');
     const chatPage = fs.readFileSync(path.join(ROOT, 'src/app/scan/[tagId]/chat/page.js'), 'utf8');
     const activatePage = fs.readFileSync(path.join(ROOT, 'src/app/dashboard/tags/activate/page.js'), 'utf8');
 
+    assert.ok(scanPage.includes('createAdminClient'), 'scan page must call get_public_tag_scan strictly server-side with service_role');
     assert.ok(scanPage.includes("rpc('get_public_tag_scan'"), 'scan page must use get_public_tag_scan RPC');
     assert.ok(!scanPage.includes(".from('tags')"), 'scan page must not directly query tags table');
-    assert.ok(scanPage.includes('checkQrScanAllowed') && scanPage.includes('recordQrScanMiss'), 'scan page must enforce QR enumeration rate limiting');
+    assert.ok(!scanPage.includes('generateMetadata'), 'scan page must not expose tag data via dynamic generateMetadata');
+    assert.ok(scanLayout.includes('index: false') && scanLayout.includes('openGraph'), 'scan layout must enforce generic non-indexed metadata');
+    assert.ok(scanPage.includes('checkSharedQrScanAllowed') && scanPage.includes('recordSharedQrScanMiss'), 'scan page must enforce shared QR enumeration rate limiting');
     assert.ok(scanPage.includes('/api/media/tag-photo?tagId='), 'scan page must render tag photo through authorized proxy');
 
-    assert.ok(chatPage.includes("rpc('get_public_tag_scan'"), 'finder chat page must use get_public_tag_scan RPC');
+    assert.ok(!chatPage.includes("rpc('get_public_tag_scan'"), 'finder chat page must not call get_public_tag_scan directly from the browser');
+    assert.ok(chatPage.includes('/api/scan/session'), 'finder chat page must initialize via server-side /api/scan/session');
     assert.ok(!chatPage.includes(".from('tags')"), 'finder chat page must not directly query tags table');
     assert.ok(!chatPage.includes('Math.random()'), 'finder chat page must not generate Math.random() session tokens');
 
-    assert.ok(activatePage.includes("rpc('get_public_tag_scan'"), 'activate page UUID lookup must use get_public_tag_scan RPC');
+    assert.ok(!activatePage.includes("rpc('get_public_tag_scan'"), 'activate page must not call get_public_tag_scan directly from the browser');
+    assert.ok(activatePage.includes('/api/tags/activate?id='), 'activate page UUID lookup must use authenticated /api/tags/activate endpoint');
     assert.ok(!activatePage.includes('getPublicUrl'), 'activate page must not store public bucket URLs');
   });
 

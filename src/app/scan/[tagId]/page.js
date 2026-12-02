@@ -1,4 +1,4 @@
-import { createClient } from '@/lib/supabase/server';
+import { createAdminClient } from '@/lib/supabase/server';
 import { headers } from 'next/headers';
 import { notFound } from 'next/navigation';
 import ScanClientHandler from '@/app/components/scan/ScanClientHandler';
@@ -6,52 +6,58 @@ import TwilioVoiceButton from '@/app/components/scan/TwilioVoiceButton';
 import MailItBackWrapper from '@/app/components/scan/MailItBackWrapper';
 import Link from 'next/link';
 import { signTagPhotoToken } from '@/lib/finder-session';
-import { getClientIp, checkQrScanAllowed, recordQrScanMiss } from '@/lib/rate-limit';
+import {
+  getClientIp,
+  checkSharedQrScanAllowed,
+  recordSharedQrScanMiss,
+  DEFAULT_SCAN_PAGE_LIMIT,
+  DEFAULT_SCAN_WINDOW_SECONDS,
+  DEFAULT_QR_MISS_LIMIT,
+  DEFAULT_QR_MISS_WINDOW_SECONDS,
+} from '@/lib/rate-limit';
 import './scan.css';
-
-export async function generateMetadata({ params }) {
-  const { tagId } = await params;
-  const supabase = await createClient();
-  const { data: tag } = await supabase
-    .rpc('get_public_tag_scan', { p_identifier: tagId })
-    .maybeSingle();
-
-  if (!tag || tag.status !== 'active') {
-    return { title: 'Tag Not Found | Back2Me Global' };
-  }
-
-  return {
-    title: `Help return ${tag.assigned_to || 'this item'} | Back2Me Global`,
-    description: `You've found a Back2Me protected ${tag.type.replace('_', ' ')}. Scan to contact the owner anonymously.`
-  };
-}
 
 export default async function ScanPage({ params }) {
   const { tagId } = await params;
   const reqHeaders = await headers();
   const clientIp = getClientIp(reqHeaders);
+  const adminSupabase = createAdminClient();
 
-  const scanGate = checkQrScanAllowed(clientIp);
+  const scanGate = await checkSharedQrScanAllowed(clientIp, {
+    supabase: adminSupabase,
+    bucket: 'qr-scan-page',
+    limit: DEFAULT_SCAN_PAGE_LIMIT,
+    windowSeconds: DEFAULT_SCAN_WINDOW_SECONDS,
+    missLimit: DEFAULT_QR_MISS_LIMIT,
+  });
+
   if (!scanGate.allowed) {
+    const isUnavailable = scanGate.reason === 'rate_limit_service_unavailable';
     return (
       <div className="scan-public-page">
         <div className="scan-container text-center">
-          <h2>Too many scan requests</h2>
-          <p>Please wait a moment before scanning again.</p>
+          <h2>{isUnavailable ? 'Temporarily unavailable' : 'Too many scan requests'}</h2>
+          <p>
+            {isUnavailable
+              ? 'We are experiencing a temporary issue verifying this scan. Please try again in a moment.'
+              : 'Please wait a moment before scanning again.'}
+          </p>
         </div>
       </div>
     );
   }
 
-  const supabase = await createClient();
-
-  // 1. Narrow single-tag RPC lookup (never exposes raw phone, user_id, order_id, or non-active personal data)
-  const { data: tag, error } = await supabase
+  // 1. Server-side-only single-tag RPC lookup (never exposes raw phone, user_id, order_id, or non-active personal data)
+  const { data: tag, error } = await adminSupabase
     .rpc('get_public_tag_scan', { p_identifier: tagId })
     .maybeSingle();
 
   if (error || !tag) {
-    recordQrScanMiss(clientIp, tagId);
+    await recordSharedQrScanMiss(clientIp, tagId, {
+      supabase: adminSupabase,
+      missLimit: DEFAULT_QR_MISS_LIMIT,
+      missWindowSeconds: DEFAULT_QR_MISS_WINDOW_SECONDS,
+    });
     notFound();
   }
 
