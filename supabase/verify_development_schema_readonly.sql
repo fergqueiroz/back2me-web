@@ -32,6 +32,7 @@ table_counts AS (
   UNION ALL SELECT 'scan_rate_limits', COUNT(*)::bigint FROM public.scan_rate_limits
   UNION ALL SELECT 'shipments', COUNT(*)::bigint FROM public.shipments
   UNION ALL SELECT 'tags', COUNT(*)::bigint FROM public.tags
+  UNION ALL SELECT 'voice_call_authorizations', COUNT(*)::bigint FROM public.voice_call_authorizations
 ),
 checks AS (
   -- 1. Schema Structure
@@ -39,36 +40,36 @@ checks AS (
     10 AS sort_order,
     'structure' AS check_group,
     'public_table_count' AS check_name,
-    '17' AS expected,
+    '18' AS expected,
     (SELECT COUNT(*)::text FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE') AS actual,
-    CASE WHEN (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE') = 17 THEN 'PASS' ELSE 'FAIL' END AS status
+    CASE WHEN (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE') = 18 THEN 'PASS' ELSE 'FAIL' END AS status
 
   UNION ALL
   SELECT
     11,
     'structure',
     'public_pk_unique_fk_constraints',
-    '43',
+    '45',
     (SELECT COUNT(*)::text FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = 'public' AND c.contype IN ('p', 'u', 'f')),
-    CASE WHEN (SELECT COUNT(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = 'public' AND c.contype IN ('p', 'u', 'f')) = 43 THEN 'PASS' ELSE 'FAIL' END
+    CASE WHEN (SELECT COUNT(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = 'public' AND c.contype IN ('p', 'u', 'f')) = 45 THEN 'PASS' ELSE 'FAIL' END
 
   UNION ALL
   SELECT
     12,
     'structure',
     'public_named_check_constraints',
-    '27',
+    '31',
     (SELECT COUNT(*)::text FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = 'public' AND c.contype = 'c'),
-    CASE WHEN (SELECT COUNT(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = 'public' AND c.contype = 'c') = 27 THEN 'PASS' ELSE 'FAIL' END
+    CASE WHEN (SELECT COUNT(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace WHERE n.nspname = 'public' AND c.contype = 'c') = 31 THEN 'PASS' ELSE 'FAIL' END
 
   UNION ALL
   SELECT
     13,
     'structure',
     'public_secondary_indexes',
-    '20',
+    '21',
     (SELECT COUNT(*)::text FROM pg_indexes WHERE schemaname = 'public' AND indexname LIKE 'idx_%'),
-    CASE WHEN (SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND indexname LIKE 'idx_%') = 20 THEN 'PASS' ELSE 'FAIL' END
+    CASE WHEN (SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND indexname LIKE 'idx_%') = 21 THEN 'PASS' ELSE 'FAIL' END
 
   UNION ALL
   SELECT
@@ -85,7 +86,7 @@ checks AS (
     20,
     'functions_triggers',
     'public_custom_functions_and_rpcs',
-    '15',
+    '17',
     (
       SELECT COUNT(*)::text
         FROM pg_proc p
@@ -95,7 +96,9 @@ checks AS (
            'advance_chat_session_read_watermark',
            'check_and_consume_scan_rate_limit',
            'claim_owner_notification_email',
+           'claim_voice_call_authorization',
            'cleanup_expired_scan_rate_limits',
+           'cleanup_expired_voice_call_authorizations',
            'enforce_permanent_tag_deactivation',
            'get_public_tag_emergency_contacts',
            'get_public_tag_scan',
@@ -118,7 +121,9 @@ checks AS (
            'advance_chat_session_read_watermark',
            'check_and_consume_scan_rate_limit',
            'claim_owner_notification_email',
+           'claim_voice_call_authorization',
            'cleanup_expired_scan_rate_limits',
+           'cleanup_expired_voice_call_authorizations',
            'enforce_permanent_tag_deactivation',
            'get_public_tag_emergency_contacts',
            'get_public_tag_scan',
@@ -131,7 +136,7 @@ checks AS (
            'release_owner_notification_email_claim',
            'sync_owner_scan_alert'
          )
-    ) = 15 THEN 'PASS' ELSE 'FAIL' END
+    ) = 17 THEN 'PASS' ELSE 'FAIL' END
 
   UNION ALL
   SELECT
@@ -171,10 +176,10 @@ checks AS (
   SELECT
     30,
     'rls_policies',
-    'rls_enabled_on_all_17_public_tables',
-    '17',
+    'rls_enabled_on_all_18_public_tables',
+    '18',
     (SELECT COUNT(*)::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relrowsecurity = true),
-    CASE WHEN (SELECT COUNT(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relrowsecurity = true) = 17 THEN 'PASS' ELSE 'FAIL' END
+    CASE WHEN (SELECT COUNT(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'public' AND c.relkind = 'r' AND c.relrowsecurity = true) = 18 THEN 'PASS' ELSE 'FAIL' END
 
   UNION ALL
   SELECT
@@ -438,14 +443,14 @@ checks AS (
         FROM information_schema.role_table_grants
        WHERE table_schema = 'public'
          AND grantee = 'authenticated'
-         AND table_name IN ('inventory_ledger', 'admin_audit_logs', 'payment_fulfillment_locks', 'inquiries', 'scan_events', 'notification_email_cooldowns', 'scan_rate_limits')
+         AND table_name IN ('inventory_ledger', 'admin_audit_logs', 'payment_fulfillment_locks', 'inquiries', 'scan_events', 'notification_email_cooldowns', 'scan_rate_limits', 'voice_call_authorizations')
     ),
     CASE WHEN (
       SELECT COUNT(*)
         FROM information_schema.role_table_grants
        WHERE table_schema = 'public'
          AND grantee = 'authenticated'
-         AND table_name IN ('inventory_ledger', 'admin_audit_logs', 'payment_fulfillment_locks', 'inquiries', 'scan_events', 'notification_email_cooldowns', 'scan_rate_limits')
+         AND table_name IN ('inventory_ledger', 'admin_audit_logs', 'payment_fulfillment_locks', 'inquiries', 'scan_events', 'notification_email_cooldowns', 'scan_rate_limits', 'voice_call_authorizations')
     ) = 0 THEN 'PASS' ELSE 'FAIL' END
 
   UNION ALL
@@ -474,7 +479,7 @@ checks AS (
     66,
     'api_grants',
     'service_role_tables_granted',
-    '17',
+    '18',
     (
       SELECT COUNT(DISTINCT table_name)::text
         FROM information_schema.role_table_grants
@@ -486,14 +491,14 @@ checks AS (
         FROM information_schema.role_table_grants
        WHERE table_schema = 'public'
          AND grantee = 'service_role'
-    ) = 17 THEN 'PASS' ELSE 'FAIL' END
+    ) = 18 THEN 'PASS' ELSE 'FAIL' END
 
   UNION ALL
   SELECT
     67,
     'api_grants',
-    'scan_and_ratelimit_rpcs_service_role_only',
-    '5 service_role-only RPCs',
+    'scan_ratelimit_and_voice_rpcs_service_role_only',
+    '7 service_role-only RPCs',
     (
       SELECT COUNT(*)::text
         FROM pg_proc p
@@ -504,7 +509,9 @@ checks AS (
            'get_public_tag_emergency_contacts',
            'check_and_consume_scan_rate_limit',
            'record_scan_enumeration_miss',
-           'cleanup_expired_scan_rate_limits'
+           'cleanup_expired_scan_rate_limits',
+           'claim_voice_call_authorization',
+           'cleanup_expired_voice_call_authorizations'
          )
          AND p.proacl IS NOT NULL
          AND NOT (
@@ -528,7 +535,9 @@ checks AS (
            'get_public_tag_emergency_contacts',
            'check_and_consume_scan_rate_limit',
            'record_scan_enumeration_miss',
-           'cleanup_expired_scan_rate_limits'
+           'cleanup_expired_scan_rate_limits',
+           'claim_voice_call_authorization',
+           'cleanup_expired_voice_call_authorizations'
          )
          AND p.proacl IS NOT NULL
          AND NOT (
@@ -541,7 +550,7 @@ checks AS (
          AND NOT has_function_privilege('anon', p.oid, 'EXECUTE')
          AND NOT has_function_privilege('authenticated', p.oid, 'EXECUTE')
          AND has_function_privilege('service_role', p.oid, 'EXECUTE')
-    ) = 5 THEN 'PASS' ELSE 'FAIL' END
+    ) = 7 THEN 'PASS' ELSE 'FAIL' END
 
   -- 7. Effective Grant Matrix Snapshot (informational per-table summary)
   UNION ALL

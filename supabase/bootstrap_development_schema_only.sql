@@ -84,7 +84,8 @@ BEGIN
        'scan_events',
        'scan_rate_limits',
        'shipments',
-       'tags'
+       'tags',
+       'voice_call_authorizations'
      );
 
   IF v_existing_tables IS NOT NULL THEN
@@ -445,8 +446,25 @@ CREATE TABLE public.scan_rate_limits (
   CONSTRAINT scan_rate_limits_missed_hashes_bound_check CHECK ((COALESCE(array_length(missed_hashes, 1), 0) <= 50))
 );
 
+-- 2.17 voice_call_authorizations (masked voice replay protection & webhook idempotency; service_role only; zero PII)
+CREATE TABLE public.voice_call_authorizations (
+  jti_hash text NOT NULL,
+  call_sid_hash text NOT NULL,
+  finder_sid_hash text NOT NULL,
+  attempt_count integer DEFAULT 1 NOT NULL,
+  claimed_at timestamp with time zone DEFAULT now() NOT NULL,
+  expires_at timestamp with time zone NOT NULL,
+  updated_at timestamp with time zone DEFAULT now() NOT NULL,
+  CONSTRAINT voice_call_authorizations_pkey PRIMARY KEY (jti_hash),
+  CONSTRAINT voice_call_authorizations_call_sid_unique UNIQUE (call_sid_hash),
+  CONSTRAINT voice_call_authorizations_jti_hash_len_check CHECK ((length(jti_hash) = 64)),
+  CONSTRAINT voice_call_authorizations_call_sid_hash_len_check CHECK ((length(call_sid_hash) = 64)),
+  CONSTRAINT voice_call_authorizations_finder_sid_hash_len_check CHECK ((length(finder_sid_hash) = 64)),
+  CONSTRAINT voice_call_authorizations_attempt_count_check CHECK ((attempt_count >= 1))
+);
+
 -- =============================================================================
--- 3. INDEXES (20 SECONDARY & PARTIAL UNIQUE INDEXES)
+-- 3. INDEXES (21 SECONDARY & PARTIAL UNIQUE INDEXES)
 -- =============================================================================
 CREATE INDEX idx_emergency_contacts_tag_id ON public.emergency_contacts USING btree (tag_id);
 CREATE INDEX idx_messages_scan_id ON public.messages USING btree (scan_id);
@@ -468,6 +486,7 @@ CREATE INDEX idx_scan_rate_limits_expires_at ON public.scan_rate_limits USING bt
 CREATE INDEX idx_tags_order_id ON public.tags USING btree (order_id);
 CREATE INDEX idx_tags_qr_code ON public.tags USING btree (qr_code);
 CREATE INDEX idx_tags_user_id ON public.tags USING btree (user_id);
+CREATE INDEX idx_voice_call_authorizations_expires_at ON public.voice_call_authorizations USING btree (expires_at);
 
 -- =============================================================================
 -- 4. FUNCTIONS, TRIGGERS & NARROWLY SCOPED PUBLIC RPCS
@@ -1202,8 +1221,145 @@ BEGIN
 END;
 $function$;
 
+-- 4.16 Atomic voice call authorization claim / idempotency / replay protection RPC (service_role only)
+CREATE OR REPLACE FUNCTION public.claim_voice_call_authorization(
+  p_jti_hash text,
+  p_call_sid_hash text,
+  p_finder_sid_hash text,
+  p_ttl_seconds integer DEFAULT 300
+)
+RETURNS TABLE (
+  outcome text,
+  attempt_count integer
+)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_now timestamp with time zone := now();
+  v_ttl_seconds integer := LEAST(GREATEST(COALESCE(p_ttl_seconds, 300), 60), 3600);
+  v_existing_call_sid_hash text;
+  v_existing_attempt_count integer;
+  v_existing_jti_hash text;
+BEGIN
+  IF p_jti_hash IS NULL OR p_jti_hash !~ '^[a-f0-9]{64}$' THEN
+    RAISE EXCEPTION 'jti_hash must be a 64-char hex HMAC digest';
+  END IF;
+  IF p_call_sid_hash IS NULL OR p_call_sid_hash !~ '^[a-f0-9]{64}$' THEN
+    RAISE EXCEPTION 'call_sid_hash must be a 64-char hex HMAC digest';
+  END IF;
+  IF p_finder_sid_hash IS NULL OR p_finder_sid_hash !~ '^[a-f0-9]{64}$' THEN
+    RAISE EXCEPTION 'finder_sid_hash must be a 64-char hex HMAC digest';
+  END IF;
+
+  -- 1. Try atomic first-time claim
+  BEGIN
+    INSERT INTO public.voice_call_authorizations (
+      jti_hash,
+      call_sid_hash,
+      finder_sid_hash,
+      attempt_count,
+      claimed_at,
+      expires_at,
+      updated_at
+    )
+    VALUES (
+      p_jti_hash,
+      p_call_sid_hash,
+      p_finder_sid_hash,
+      1,
+      v_now,
+      v_now + make_interval(secs => v_ttl_seconds),
+      v_now
+    );
+
+    -- Bounded opportunistic retention cleanup (at most 100 expired rows)
+    IF (EXTRACT(SECOND FROM v_now)::integer % 20) = 0 THEN
+      DELETE FROM public.voice_call_authorizations
+       WHERE ctid IN (
+         SELECT ctid
+           FROM public.voice_call_authorizations
+          WHERE expires_at < (v_now - interval '5 minutes')
+          LIMIT 100
+       );
+    END IF;
+
+    RETURN QUERY SELECT 'claimed'::text, 1::integer;
+    RETURN;
+  EXCEPTION
+    WHEN unique_violation THEN
+      NULL;
+  END;
+
+  -- 2. Check existing claim by jti_hash (distinguishes idempotent retry vs replay attack)
+  SELECT v.call_sid_hash, v.attempt_count
+    INTO v_existing_call_sid_hash, v_existing_attempt_count
+    FROM public.voice_call_authorizations v
+   WHERE v.jti_hash = p_jti_hash
+     FOR UPDATE;
+
+  IF FOUND THEN
+    IF v_existing_call_sid_hash = p_call_sid_hash THEN
+      UPDATE public.voice_call_authorizations
+         SET attempt_count = LEAST(public.voice_call_authorizations.attempt_count + 1, 1000),
+             updated_at = v_now
+       WHERE jti_hash = p_jti_hash
+      RETURNING public.voice_call_authorizations.attempt_count
+        INTO v_existing_attempt_count;
+
+      RETURN QUERY SELECT 'idempotent_retry'::text, v_existing_attempt_count;
+      RETURN;
+    END IF;
+
+    RETURN QUERY SELECT 'replay_rejected'::text, v_existing_attempt_count;
+    RETURN;
+  END IF;
+
+  -- 3. Check existing claim by call_sid_hash (different jti attempting same CallSid)
+  SELECT v.jti_hash, v.attempt_count
+    INTO v_existing_jti_hash, v_existing_attempt_count
+    FROM public.voice_call_authorizations v
+   WHERE v.call_sid_hash = p_call_sid_hash;
+
+  IF FOUND THEN
+    RETURN QUERY SELECT 'duplicate_call_sid'::text, v_existing_attempt_count;
+    RETURN;
+  END IF;
+
+  RETURN QUERY SELECT 'replay_rejected'::text, 1::integer;
+END;
+$function$;
+
+-- 4.17 Bounded cleanup RPC for expired voice call authorization claims (service_role only)
+CREATE OR REPLACE FUNCTION public.cleanup_expired_voice_call_authorizations(
+  p_batch_size integer DEFAULT 500
+)
+RETURNS integer
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path TO 'public'
+AS $function$
+DECLARE
+  v_limit integer := LEAST(GREATEST(COALESCE(p_batch_size, 500), 1), 5000);
+  v_deleted integer := 0;
+BEGIN
+  WITH doomed AS (
+    SELECT ctid
+      FROM public.voice_call_authorizations
+     WHERE expires_at < (now() - interval '5 minutes')
+     LIMIT v_limit
+  )
+  DELETE FROM public.voice_call_authorizations
+   WHERE ctid IN (SELECT ctid FROM doomed);
+
+  GET DIAGNOSTICS v_deleted = ROW_COUNT;
+  RETURN v_deleted;
+END;
+$function$;
+
 -- =============================================================================
--- 5. ROW LEVEL SECURITY (ENABLED ON ALL 17 PUBLIC TABLES) & HARDENED POLICIES
+-- 5. ROW LEVEL SECURITY (ENABLED ON ALL 18 PUBLIC TABLES) & HARDENED POLICIES
 -- =============================================================================
 ALTER TABLE public.admin_audit_logs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.chat_sessions ENABLE ROW LEVEL SECURITY;
@@ -1222,6 +1378,7 @@ ALTER TABLE public.scan_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.scan_rate_limits ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.shipments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.tags ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.voice_call_authorizations ENABLE ROW LEVEL SECURITY;
 
 -- 5.1 profiles (authenticated owners only; privileged columns locked by grants + trigger)
 CREATE POLICY "Users read own profile"
@@ -1381,10 +1538,11 @@ REVOKE ALL ON TABLE
   public.scan_events,
   public.scan_rate_limits,
   public.shipments,
-  public.tags
+  public.tags,
+  public.voice_call_authorizations
 FROM PUBLIC, anon, authenticated;
 
--- 6.3 service_role: full access to all 17 tables (server routes/actions/webhooks)
+-- 6.3 service_role: full access to all 18 tables (server routes/actions/webhooks)
 GRANT ALL ON TABLE
   public.admin_audit_logs,
   public.chat_sessions,
@@ -1402,7 +1560,8 @@ GRANT ALL ON TABLE
   public.scan_events,
   public.scan_rate_limits,
   public.shipments,
-  public.tags
+  public.tags,
+  public.voice_call_authorizations
 TO service_role;
 
 -- 6.4 anon: ZERO direct table grants except marketing_sessions visitor insert
@@ -1507,6 +1666,12 @@ GRANT EXECUTE ON FUNCTION public.record_scan_enumeration_miss(text, text, intege
 
 REVOKE ALL ON FUNCTION public.cleanup_expired_scan_rate_limits(integer) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.cleanup_expired_scan_rate_limits(integer) TO service_role;
+
+REVOKE ALL ON FUNCTION public.claim_voice_call_authorization(text, text, text, integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.claim_voice_call_authorization(text, text, text, integer) TO service_role;
+
+REVOKE ALL ON FUNCTION public.cleanup_expired_voice_call_authorizations(integer) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.cleanup_expired_voice_call_authorizations(integer) TO service_role;
 
 REVOKE ALL ON FUNCTION public.advance_chat_session_read_watermark(uuid, uuid, uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.advance_chat_session_read_watermark(uuid, uuid, uuid) TO service_role;

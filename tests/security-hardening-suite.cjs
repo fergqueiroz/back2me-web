@@ -61,9 +61,9 @@ async function main() {
   // =========================================================================
   console.log('── Suite 1: Static SQL Security & Schema Parity Checks ──');
 
-  await test('STATIC-SQL', 'Contains all 17 tables, 43 PK/UQ/FK, 27 CHECK, 20 indexes, 15 functions/RPCs, 6 triggers, 17 RLS', () => {
+  await test('STATIC-SQL', 'Contains all 18 tables, 45 PK/UQ/FK, 31 CHECK, 21 indexes, 17 functions/RPCs, 6 triggers, 18 RLS', () => {
     const tables = [...bootstrapSql.matchAll(/CREATE TABLE public\.(\w+)\s*\(/g)].map((m) => m[1]);
-    assert.equal(tables.length, 17, `Expected 17 tables, got ${tables.length}`);
+    assert.equal(tables.length, 18, `Expected 18 tables, got ${tables.length}`);
     const pk = (bootstrapSql.match(/PRIMARY KEY \(/g) || []).length;
     const uq = (bootstrapSql.match(/UNIQUE \(/g) || []).length;
     const fk = (bootstrapSql.match(/FOREIGN KEY \(/g) || []).length;
@@ -75,12 +75,12 @@ async function main() {
     const pubPols = (bootstrapSql.match(/ON public\.\w+ FOR /g) || []).length;
     const stgPols = (bootstrapSql.match(/ON storage\.objects FOR /g) || []).length;
 
-    assert.equal(pk + uq + fk, 43, `Expected 43 PK/UQ/FK, got ${pk + uq + fk}`);
-    assert.equal(ck, 27, `Expected 27 CHECK constraints, got ${ck}`);
-    assert.equal(idx, 20, `Expected 20 indexes, got ${idx}`);
-    assert.equal(fns, 15, `Expected 15 custom functions/RPCs, got ${fns}`);
+    assert.equal(pk + uq + fk, 45, `Expected 45 PK/UQ/FK, got ${pk + uq + fk}`);
+    assert.equal(ck, 31, `Expected 31 CHECK constraints, got ${ck}`);
+    assert.equal(idx, 21, `Expected 21 indexes, got ${idx}`);
+    assert.equal(fns, 17, `Expected 17 custom functions/RPCs, got ${fns}`);
     assert.equal(trgs, 6, `Expected 6 custom triggers, got ${trgs}`);
-    assert.equal(rls, 17, `Expected 17 RLS-enabled tables, got ${rls}`);
+    assert.equal(rls, 18, `Expected 18 RLS-enabled tables, got ${rls}`);
     assert.equal(pubPols, 21, `Expected 21 public RLS policies, got ${pubPols}`);
     assert.equal(stgPols, 4, `Expected 4 storage.objects owner-scoped policies, got ${stgPols}`);
   });
