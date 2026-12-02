@@ -28,12 +28,12 @@ export default function QRScanner({ onScan, onError, onClose }) {
           setSelectedCameraId(defaultCamId);
           startScanner(defaultCamId);
         } else {
-          setCameraError('Nenhuma câmera ou webcam foi encontrada no seu computador ou dispositivo.');
+          setCameraError('No camera or webcam was found on your computer or device.');
         }
       } catch (err) {
         console.error('Error fetching cameras:', err);
         if (!isMounted) return;
-        setCameraError('Permissão de acesso à câmera/webcam foi negada ou não é suportada pelo navegador.');
+        setCameraError('Camera/webcam access was denied or is not supported by your browser.');
       }
     }
 
@@ -78,7 +78,7 @@ export default function QRScanner({ onScan, onError, onClose }) {
       setIsScanning(true);
     } catch (err) {
       console.error('Failed to start QR scanner:', err);
-      setCameraError('Não foi possível iniciar a webcam. Verifique se o seu navegador tem permissão para acessar a câmera.');
+      setCameraError('Unable to start the camera. Please check that your browser has permission to access your camera.');
     }
   };
 
@@ -109,7 +109,7 @@ export default function QRScanner({ onScan, onError, onClose }) {
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <span style={{ fontSize: '1.2rem' }}>📷</span>
           <h3 style={{ margin: 0, fontSize: '1.05rem', color: '#fff', fontWeight: '700' }}>
-            Scanner de Tag (Computador & Celular)
+            Tag Scanner (Desktop &amp; Mobile)
           </h3>
         </div>
         {onClose && (
@@ -125,7 +125,7 @@ export default function QRScanner({ onScan, onError, onClose }) {
 
       {cameraError ? (
         <div style={{ background: '#451a1a', border: '1px solid #f87171', color: '#fca5a5', padding: '16px', borderRadius: '10px', textAlign: 'center', fontSize: '0.9rem' }}>
-          <p style={{ margin: '0 0 8px 0', fontWeight: 'bold' }}>⚠️ Câmera / Webcam Indisponível</p>
+          <p style={{ margin: '0 0 8px 0', fontWeight: 'bold' }}>⚠️ Camera / Webcam Unavailable</p>
           <p style={{ margin: 0 }}>{cameraError}</p>
         </div>
       ) : (
@@ -133,7 +133,7 @@ export default function QRScanner({ onScan, onError, onClose }) {
           {cameras.length > 1 && (
             <div style={{ marginBottom: '14px' }}>
               <label style={{ display: 'block', fontSize: '0.8rem', color: '#94a3b8', marginBottom: '6px' }}>
-                Selecionar Câmera / Webcam:
+                Select Camera / Webcam:
               </label>
               <select
                 value={selectedCameraId}
@@ -142,7 +142,7 @@ export default function QRScanner({ onScan, onError, onClose }) {
               >
                 {cameras.map((cam) => (
                   <option key={cam.id} value={cam.id}>
-                    {cam.label || `Câmera ${cam.id}`}
+                    {cam.label || `Camera ${cam.id}`}
                   </option>
                 ))}
               </select>
@@ -154,7 +154,7 @@ export default function QRScanner({ onScan, onError, onClose }) {
           </div>
 
           <p style={{ margin: '14px 0 0', fontSize: '0.85rem', color: '#cbd5e1', textAlign: 'center', lineHeight: '1.4' }}>
-            💡 Segure a sua tag Back2Me na frente da <strong>webcam do seu computador</strong> ou da <strong>câmera do celular</strong> até o código ser reconhecido.
+            💡 Hold your Back2Me tag in front of your <strong>computer webcam</strong> or <strong>phone camera</strong> until the code is recognized.
           </p>
         </>
       )}

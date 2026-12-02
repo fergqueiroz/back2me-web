@@ -112,7 +112,7 @@ function ActivateForm() {
   const handleActivate = async (e) => {
     e.preventDefault();
     if (!formData.qrCode) {
-      setError('Por favor, escaneie a sua tag física antes de prosseguir.');
+      setError('Please scan your physical tag before proceeding.');
       return;
     }
 
@@ -198,7 +198,7 @@ function ActivateForm() {
       
       <div style={{ background: '#fff', padding: '32px', borderRadius: '16px', border: '1px solid #e8ecf1' }}>
         <p style={{ color: '#555', marginBottom: '24px', lineHeight: 1.6 }}>
-          Escaneie o código QR da sua tag física Back2Me utilizando a câmera do seu celular ou computador.
+          Scan your physical Back2Me tag&apos;s QR code using your phone or computer camera.
         </p>
 
         {error && (
@@ -211,7 +211,7 @@ function ActivateForm() {
           {/* CAMERA SCANNER AREA (NO MANUAL TEXT FIELD) */}
           <div className="form-group" style={{ marginBottom: '24px' }}>
             <label style={{ display: 'block', marginBottom: '8px', fontWeight: '700', color: '#1a2744' }}>
-              Reconhecimento da Tag Física *
+              Scan Your Back2Me Tag *
             </label>
 
             {formData.qrCode ? (
@@ -219,7 +219,7 @@ function ActivateForm() {
                 <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                   <span style={{ fontSize: '1.8rem' }}>✅</span>
                   <div>
-                    <div style={{ fontSize: '0.75rem', fontWeight: '700', color: '#047857', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Tag Escaneada com Sucesso</div>
+                    <div style={{ fontSize: '0.75rem', fontWeight: '700', color: '#047857', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Tag Successfully Scanned</div>
                     <div style={{ fontSize: '1.2rem', fontFamily: 'monospace', fontWeight: '800', color: '#065f46' }}>{formData.qrCode}</div>
                   </div>
                 </div>
@@ -229,7 +229,7 @@ function ActivateForm() {
                   className="btn btn-outline"
                   style={{ padding: '8px 14px', fontSize: '0.85rem', borderColor: '#10b981', color: '#047857' }}
                 >
-                  📷 Escanear Outra Tag
+                  📷 Scan Another Tag
                 </button>
               </div>
             ) : (
@@ -242,14 +242,14 @@ function ActivateForm() {
                   />
                 ) : (
                   <div style={{ background: '#f8fafc', padding: '24px', borderRadius: '12px', border: '2px dashed #cbd5e1', textAlign: 'center' }}>
-                    <p style={{ color: '#64748b', margin: '0 0 16px', fontSize: '0.95rem' }}>Nenhuma tag escaneada ainda.</p>
+                    <p style={{ color: '#64748b', margin: '0 0 16px', fontSize: '0.95rem' }}>No tag scanned yet.</p>
                     <button
                       type="button"
                       onClick={() => setShowScanner(true)}
                       className="btn btn-orange"
                       style={{ padding: '10px 20px', fontSize: '0.95rem' }}
                     >
-                      📷 Abrir Câmera para Escanear
+                      📷 Open Camera to Scan
                     </button>
                   </div>
                 )}

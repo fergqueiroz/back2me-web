@@ -45,11 +45,11 @@ export function SkuStockCodesModal({ sku, onClose }) {
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '16px', borderBottom: '1px solid #e2e8f0', paddingBottom: '12px' }}>
           <div>
             <h2 style={{ marginTop: 0, marginBottom: '4px', fontSize: '1.2rem', color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span>📦 Tags em Estoque:</span>
+              <span>📦 Tags in Stock:</span>
               <span style={{ color: '#0284c7' }}>{sku.name}</span>
             </h2>
             <p style={{ margin: 0, fontSize: '13px', color: '#64748b' }}>
-              {loading ? 'Carregando códigos...' : `Total de ${tags.length} código(s) com status "in_stock"`}
+              {loading ? 'Loading codes...' : `Total of ${tags.length} code(s) with status "in_stock"`}
             </p>
           </div>
           <button onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: '20px', color: '#64748b' }}>✕</button>
@@ -59,7 +59,7 @@ export function SkuStockCodesModal({ sku, onClose }) {
         <div style={{ display: 'flex', gap: '12px', marginBottom: '16px', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between' }}>
           <input
             type="text"
-            placeholder="Buscar por código QR (B2M-XXXX)..."
+            placeholder="Search by QR code (B2M-XXXX)..."
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
             style={{ padding: '8px 14px', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '14px', flex: 1, minWidth: '200px' }}
@@ -71,7 +71,7 @@ export function SkuStockCodesModal({ sku, onClose }) {
             className="btn"
             style={{ padding: '8px 16px', backgroundColor: '#0f172a', color: '#fff', fontSize: '13px', fontWeight: '600', opacity: filteredTags.length === 0 ? 0.5 : 1 }}
           >
-            {copiedAll ? '✅ Códigos Copiados!' : `📋 Copiar Todos (${filteredTags.length})`}
+            {copiedAll ? '✅ Codes Copied!' : `📋 Copy All (${filteredTags.length})`}
           </button>
         </div>
 
@@ -79,21 +79,21 @@ export function SkuStockCodesModal({ sku, onClose }) {
         <div style={{ flex: 1, overflowY: 'auto', border: '1px solid #e2e8f0', borderRadius: '8px', background: '#f8fafc' }}>
           {loading ? (
             <div style={{ padding: '32px', textAlign: 'center', color: '#64748b', fontSize: '14px' }}>
-              Buscando tags físicas com status in_stock no banco...
+              Loading physical tags with status &quot;in_stock&quot;...
             </div>
           ) : filteredTags.length === 0 ? (
             <div style={{ padding: '32px', textAlign: 'center', color: '#94a3b8', fontSize: '14px' }}>
-              {tags.length === 0 ? 'Nenhuma tag física com status "in_stock" para este produto.' : 'Nenhum código corresponde à busca.'}
+              {tags.length === 0 ? 'No physical tags with status "in_stock" for this product.' : 'No codes match your search.'}
             </div>
           ) : (
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
               <thead>
                 <tr style={{ background: '#f1f5f9', borderBottom: '1px solid #cbd5e1', textAlign: 'left', color: '#475569' }}>
                   <th style={{ padding: '10px 14px' }}>#</th>
-                  <th style={{ padding: '10px 14px' }}>Código QR</th>
-                  <th style={{ padding: '10px 14px' }}>Data de Criação</th>
-                  <th style={{ padding: '10px 14px' }}>Entrada em Estoque (In Stock)</th>
-                  <th style={{ padding: '10px 14px', textAlign: 'right' }}>Ações</th>
+                  <th style={{ padding: '10px 14px' }}>QR Code</th>
+                  <th style={{ padding: '10px 14px' }}>Created At</th>
+                  <th style={{ padding: '10px 14px' }}>Received in Stock (In Stock)</th>
+                  <th style={{ padding: '10px 14px', textAlign: 'right' }}>Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -104,17 +104,17 @@ export function SkuStockCodesModal({ sku, onClose }) {
                       {tag.qr_code}
                     </td>
                     <td style={{ padding: '10px 14px', color: '#64748b', fontSize: '12px' }}>
-                      {new Date(tag.created_at).toLocaleDateString('pt-BR')} {new Date(tag.created_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                      {new Date(tag.created_at).toLocaleDateString('en-US')} {new Date(tag.created_at).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}
                     </td>
                     <td style={{ padding: '10px 14px', color: '#065f46', fontWeight: '600', fontSize: '12px' }}>
-                      📦 {tag.in_stock_at ? `${new Date(tag.in_stock_at).toLocaleDateString('pt-BR')} ${new Date(tag.in_stock_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : '-'}
+                      📦 {tag.in_stock_at ? `${new Date(tag.in_stock_at).toLocaleDateString('en-US')} ${new Date(tag.in_stock_at).toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : '-'}
                     </td>
                     <td style={{ padding: '10px 14px', textAlign: 'right' }}>
                       <button
                         onClick={() => handleCopyOne(tag.qr_code)}
                         style={{ padding: '4px 10px', fontSize: '12px', background: '#f1f5f9', border: '1px solid #cbd5e1', borderRadius: '4px', cursor: 'pointer', fontWeight: '600', color: '#334155' }}
                       >
-                        {copiedCode === tag.qr_code ? '✅ Copiado' : '📋 Copiar'}
+                        {copiedCode === tag.qr_code ? '✅ Copied' : '📋 Copy'}
                       </button>
                     </td>
                   </tr>
@@ -131,7 +131,7 @@ export function SkuStockCodesModal({ sku, onClose }) {
             className="btn btn-outline"
             style={{ padding: '8px 20px', fontSize: '13px' }}
           >
-            Fechar
+            Close
           </button>
         </div>
 

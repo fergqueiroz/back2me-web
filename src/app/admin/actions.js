@@ -508,12 +508,12 @@ export async function scanAndUpdateTagStatus(scannedText, targetStatus, skuId = 
     }
 
     if (tag.status === targetStatus) {
-      const statusLabel = targetStatus === 'in_stock' ? 'In Stock (Estoque)' : targetStatus === 'sold' ? 'Sold (Despachado)' : targetStatus;
-      throw new Error(`Código "${tag.qr_code}" já está com status "${statusLabel}". Bipe duplicado ignorado.`);
+      const statusLabel = targetStatus === 'in_stock' ? 'In Stock' : targetStatus === 'sold' ? 'Sold' : targetStatus;
+      throw new Error(`Code "${tag.qr_code}" already has status "${statusLabel}". Duplicate scan ignored.`);
     }
 
     if (targetStatus === 'sold' && tag.status === 'active') {
-      throw new Error(`Código "${tag.qr_code}" já foi ativado pelo cliente. Bipe de despacho duplicado ignorado.`);
+      throw new Error(`Code "${tag.qr_code}" has already been activated by the customer. Duplicate dispatch scan ignored.`);
     }
 
     if (targetStatus === 'in_stock' && (tag.status === 'sold' || tag.status === 'shipped') && !confirmReturnToStock) {

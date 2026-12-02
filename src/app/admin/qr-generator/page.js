@@ -167,7 +167,7 @@ export default function QRGeneratorPage() {
         type: res.tag.type,
         status: targetStatus,
         prevStatus: res.previousStatus,
-        time: new Date().toLocaleTimeString('pt-BR'),
+        time: new Date().toLocaleTimeString('en-US'),
         success: true
       };
       setScanLogs(prev => [newLog, ...prev]);
@@ -179,7 +179,7 @@ export default function QRGeneratorPage() {
       const newLog = {
         id: Date.now(),
         code: codeToScan,
-        time: new Date().toLocaleTimeString('pt-BR'),
+        time: new Date().toLocaleTimeString('en-US'),
         success: false,
         error: res.error || 'Code not found'
       };
@@ -202,13 +202,13 @@ export default function QRGeneratorPage() {
     const alreadyScannedInSession = scanLogs.some(l => l.code.toUpperCase() === codeToScan && l.status === targetStatus && l.success);
     if (alreadyScannedInSession) {
       playBeep(250, 'sawtooth', 0.3); // Low error tone
-      const actionLabel = activeTab === 'in_stock_scanner' ? 'recebido no estoque' : 'despachado ao cliente';
+      const actionLabel = activeTab === 'in_stock_scanner' ? 'received into stock' : 'dispatched to a customer';
       const dupLog = {
         id: Date.now(),
         code: codeToScan,
-        time: new Date().toLocaleTimeString('pt-BR'),
+        time: new Date().toLocaleTimeString('en-US'),
         success: false,
-        error: `⚠️ Bipe duplicado ignorado! O código ${codeToScan} já foi ${actionLabel} nesta sessão.`
+        error: `⚠️ Duplicate scan ignored! Code ${codeToScan} was already ${actionLabel} in this session.`
       };
       setScanLogs(prev => [dupLog, ...prev]);
       setScanInput('');
@@ -283,7 +283,7 @@ export default function QRGeneratorPage() {
   };
 
   const handleUndoScan = async (log) => {
-    if (!confirm(`Deseja cancelar o bipe e remover o código ${log.code} da contagem de estoque?`)) return;
+    if (!confirm(`Cancel this scan and remove code ${log.code} from the stock count?`)) return;
 
     const res = await revertOrDeleteScannedTag(log.code, log.prevStatus);
     if (res.success) {
@@ -293,7 +293,7 @@ export default function QRGeneratorPage() {
       setHistory(prev => prev.map(t => t.qr_code === log.code ? { ...t, status: res.restoredStatus } : t));
       fetchHistory();
     } else {
-      alert(`Erro ao desfazer bipe: ${res.error}`);
+      alert(`Error undoing scan: ${res.error}`);
     }
   };
 
@@ -331,7 +331,7 @@ export default function QRGeneratorPage() {
           <div>
             <h1 className="admin-page-title">QR Code Lifecycle & Audit Center</h1>
             <p className="admin-page-subtitle">
-              Gerencie a produção, estoque (In Stock), despacho (Sold) e ativação de todas as tags Back2Me.
+              Manage production, inventory (In Stock), fulfillment (Sold), and activation for all Back2Me tags.
             </p>
           </div>
           <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
@@ -372,7 +372,7 @@ export default function QRGeneratorPage() {
             cursor: 'pointer'
           }}
         >
-          ⚡ Novo Lote
+          ⚡ New Batch
         </button>
         <button
           onClick={() => setActiveTab('history')}
@@ -387,7 +387,7 @@ export default function QRGeneratorPage() {
             cursor: 'pointer'
           }}
         >
-          📜 Histórico & Lifecycle ({history.length})
+          📜 History &amp; Lifecycle ({history.length})
         </button>
         <button
           onClick={() => setActiveTab('in_stock_scanner')}
@@ -402,7 +402,7 @@ export default function QRGeneratorPage() {
             cursor: 'pointer'
           }}
         >
-          📦 Scanner de Entrada (In Stock)
+          📦 Receiving Scanner (In Stock)
         </button>
         <button
           onClick={() => setActiveTab('sold_scanner')}
@@ -417,7 +417,7 @@ export default function QRGeneratorPage() {
             cursor: 'pointer'
           }}
         >
-          🛍️ Scanner de Despacho (Sold)
+          🛍️ Dispatch Scanner (Sold)
         </button>
       </div>
 
@@ -427,21 +427,21 @@ export default function QRGeneratorPage() {
           <div className="admin-card no-print" style={{ marginBottom: '32px' }}>
             <form onSubmit={handleGenerate} style={{ display: 'flex', gap: '16px', alignItems: 'flex-end', flexWrap: 'wrap' }}>
               <div style={{ flex: 1, minWidth: '200px' }}>
-                <label style={{ display: 'block', fontSize: '13px', fontWeight: '600', marginBottom: '8px', color: '#4b5563' }}>Tipo de Merchandise</label>
+                <label style={{ display: 'block', fontSize: '13px', fontWeight: '600', marginBottom: '8px', color: '#4b5563' }}>Merchandise Type</label>
                 <select name="type" required style={{ width: '100%', padding: '10px 14px', borderRadius: '6px', border: '1px solid #d1d5db', backgroundColor: 'white' }}>
-                  <option value="wristband">Wristband (Pulseira)</option>
-                  <option value="luggage_tag">Luggage Tag (Mala)</option>
-                  <option value="pet_tag">Pet Tag (Coleira)</option>
-                  <option value="sticker">Sticker (Adesivo)</option>
+                  <option value="wristband">Wristband</option>
+                  <option value="luggage_tag">Luggage Tag</option>
+                  <option value="pet_tag">Pet Tag</option>
+                  <option value="sticker">Sticker</option>
                 </select>
               </div>
               <div style={{ flex: 1, minWidth: '200px' }}>
-                <label style={{ display: 'block', fontSize: '13px', fontWeight: '600', marginBottom: '8px', color: '#4b5563' }}>Quantidade (Máx 500)</label>
+                <label style={{ display: 'block', fontSize: '13px', fontWeight: '600', marginBottom: '8px', color: '#4b5563' }}>Quantity (Max 500)</label>
                 <input type="number" name="quantity" required min="1" max="500" defaultValue="10" style={{ width: '100%', padding: '10px 14px', borderRadius: '6px', border: '1px solid #d1d5db' }} />
               </div>
               <div>
                 <button type="submit" disabled={loading} className="btn btn-navy" style={{ padding: '11px 24px' }}>
-                  {loading ? 'Gerando com verificação...' : '✨ Gerar Tags Únicas'}
+                  {loading ? 'Generating & verifying...' : '✨ Generate Unique Tags'}
                 </button>
               </div>
             </form>
@@ -452,11 +452,11 @@ export default function QRGeneratorPage() {
             <div className="qr-results-section">
               <div className="no-print" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px', flexWrap: 'wrap', gap: '12px' }}>
                 <div>
-                  <h2 style={{ fontSize: '1.2rem', color: '#111827', margin: 0 }}>Tags Prontas para Impressão ({tags.length})</h2>
-                  <p style={{ fontSize: '13px', color: '#6b7280', margin: '4px 0 0 0' }}>Códigos registrados com URL limpa no formato Tag ID ({getQrScanBaseUrl()}/scan/B2M-XXXXXX).</p>
+                  <h2 style={{ fontSize: '1.2rem', color: '#111827', margin: 0 }}>Tags Ready for Printing ({tags.length})</h2>
+                  <p style={{ fontSize: '13px', color: '#6b7280', margin: '4px 0 0 0' }}>Codes registered with clean Tag ID URL format ({getQrScanBaseUrl()}/scan/B2M-XXXXXX).</p>
                 </div>
                 <button onClick={handlePrint} className="btn" style={{ backgroundColor: '#2563eb', color: 'white', padding: '10px 20px', fontWeight: '600' }}>
-                  🖨️ Imprimir / Salvar PDF
+                  🖨️ Print / Save PDF
                 </button>
               </div>
 
@@ -479,8 +479,8 @@ export default function QRGeneratorPage() {
             </div>
           ) : (
             <div className="no-print" style={{ textAlign: 'center', padding: '48px', background: 'white', borderRadius: '8px', border: '1px dashed #d1d5db' }}>
-              <p style={{ color: '#6b7280', fontSize: '15px' }}>Nenhum lote gerado na sessão atual.</p>
-              <p style={{ color: '#9ca3af', fontSize: '13px', marginTop: '4px' }}>Preencha o formulário acima para gerar novos códigos ou consulte o Histórico.</p>
+              <p style={{ color: '#6b7280', fontSize: '15px' }}>No batch generated in the current session.</p>
+              <p style={{ color: '#9ca3af', fontSize: '13px', marginTop: '4px' }}>Fill out the form above to generate new codes or view History.</p>
             </div>
           )}
         </>
@@ -515,7 +515,7 @@ export default function QRGeneratorPage() {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '12px', background: '#f8fafc', padding: '12px 16px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
             <input
               type="text"
-              placeholder="Buscar por código QR ou tipo..."
+              placeholder="Search by QR code or type..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               style={{ padding: '8px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', width: '260px', fontSize: '14px' }}
@@ -524,7 +524,7 @@ export default function QRGeneratorPage() {
             {/* Quick Bulk Action Buttons */}
             <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
               <span style={{ fontSize: '13px', fontWeight: '600', color: '#475569' }}>
-                Selecionados: {selectedHistoryTags.length}
+                Selected: {selectedHistoryTags.length}
               </span>
               <button
                 disabled={selectedHistoryTags.length === 0 || bulkActionLoading}
@@ -532,7 +532,7 @@ export default function QRGeneratorPage() {
                 className="btn"
                 style={{ backgroundColor: '#8b5cf6', color: 'white', padding: '7px 14px', fontSize: '12px', opacity: selectedHistoryTags.length === 0 ? 0.5 : 1 }}
               >
-                🏭 Marcar como Manufactured
+                🏭 Mark as Manufactured
               </button>
               <button
                 disabled={selectedHistoryTags.length === 0 || bulkActionLoading}
@@ -540,7 +540,7 @@ export default function QRGeneratorPage() {
                 className="btn"
                 style={{ backgroundColor: '#10b981', color: 'white', padding: '7px 14px', fontSize: '12px', opacity: selectedHistoryTags.length === 0 ? 0.5 : 1 }}
               >
-                📦 Marcar como In Stock
+                📦 Mark as In Stock
               </button>
               <button
                 disabled={selectedHistoryTags.length === 0 || bulkActionLoading}
@@ -548,7 +548,7 @@ export default function QRGeneratorPage() {
                 className="btn"
                 style={{ backgroundColor: '#f97316', color: 'white', padding: '7px 14px', fontSize: '12px', opacity: selectedHistoryTags.length === 0 ? 0.5 : 1 }}
               >
-                🛍️ Marcar como Sold
+                🛍️ Mark as Sold
               </button>
               {selectedHistoryTags.length > 0 && (
                 <button
@@ -556,7 +556,7 @@ export default function QRGeneratorPage() {
                   className="btn btn-outline"
                   style={{ padding: '7px 14px', fontSize: '12px' }}
                 >
-                  🖨️ Re-Imprimir
+                  🖨️ Reprint
                 </button>
               )}
             </div>
@@ -576,20 +576,20 @@ export default function QRGeneratorPage() {
                       checked={selectedHistoryTags.length > 0 && selectedHistoryTags.length === filteredHistory.length}
                     />
                   </th>
-                  <th>Código QR</th>
-                  <th>Tipo</th>
-                  <th>Status Lifecycle</th>
-                  <th>Data de Geração</th>
+                  <th>QR Code</th>
+                  <th>Type</th>
+                  <th>Lifecycle Status</th>
+                  <th>Generated At</th>
                 </tr>
               </thead>
               <tbody>
                 {historyLoading ? (
                   <tr>
-                    <td colSpan="5" style={{ textAlign: 'center', padding: '24px', color: '#6b7280' }}>Carregando histórico...</td>
+                    <td colSpan="5" style={{ textAlign: 'center', padding: '24px', color: '#6b7280' }}>Loading history...</td>
                   </tr>
                 ) : filteredHistory.length === 0 ? (
                   <tr>
-                    <td colSpan="5" style={{ textAlign: 'center', padding: '24px', color: '#6b7280' }}>Nenhum código encontrado.</td>
+                    <td colSpan="5" style={{ textAlign: 'center', padding: '24px', color: '#6b7280' }}>No codes found.</td>
                   </tr>
                 ) : (
                   filteredHistory.map((item) => {
@@ -638,7 +638,7 @@ export default function QRGeneratorPage() {
                           </span>
                         </td>
                         <td style={{ fontSize: '13px', color: '#6b7280' }}>
-                          {new Date(item.created_at).toLocaleString('pt-BR')}
+                          {new Date(item.created_at).toLocaleString('en-US')}
                         </td>
                       </tr>
                     );
@@ -658,17 +658,17 @@ export default function QRGeneratorPage() {
               <span style={{ fontSize: '2rem' }}>{activeTab === 'in_stock_scanner' ? '📦' : '🛍️'}</span>
               <div>
                 <h2 style={{ fontSize: '1.3rem', margin: 0, color: '#0f172a' }}>
-                  {activeTab === 'in_stock_scanner' ? 'Scanner de Entrada no Estoque (In Stock)' : 'Scanner de Despacho ao Cliente (Sold)'}
+                  {activeTab === 'in_stock_scanner' ? 'Stock Receiving Scanner (In Stock)' : 'Customer Dispatch Scanner (Sold)'}
                 </h2>
                 <p style={{ fontSize: '13px', color: '#64748b', margin: '2px 0 0 0' }}>
-                  Use um leitor de código de barras USB/Bluetooth ou digite o código QR. O status é alterado instantaneamente a cada bipe.
+                  Use a USB/Bluetooth barcode scanner or enter the QR code. Status updates immediately with each scan.
                 </p>
               </div>
             </div>
             {/* SKU Selector Dropdown */}
             <div style={{ marginBottom: '20px', background: '#f8fafc', padding: '16px', borderRadius: '10px', border: '1px solid #cbd5e1' }}>
               <label style={{ display: 'block', fontSize: '13px', fontWeight: '700', color: '#0f172a', marginBottom: '8px' }}>
-                🏷️ Selecione o Produto que você está escaneando:
+                🏷️ Select the Product You Are Scanning:
               </label>
               <select
                 value={selectedSkuId}
@@ -684,15 +684,15 @@ export default function QRGeneratorPage() {
                   color: '#0f172a'
                 }}
               >
-                <option value="">-- Selecione o item (ex: Blue Wristband, Orange Pet Tag...) --</option>
+                <option value="">-- Select item (e.g., Blue Wristband, Orange Pet Tag...) --</option>
                 {skus.map((s) => (
                   <option key={s.id} value={s.id}>
-                    {s.name} ({s.stock_level || 0} em estoque pronto)
+                    {s.name} ({s.stock_level || 0} in stock ready)
                   </option>
                 ))}
               </select>
               <p style={{ margin: '6px 0 0 0', fontSize: '12px', color: '#64748b' }}>
-                O produto selecionado definirá as especificações da tag e atualizará a contagem do Merchandise Inventory automaticamente.
+                The selected product sets the tag specifications and automatically updates Merchandise Inventory counts.
               </p>
             </div>
 
@@ -702,7 +702,7 @@ export default function QRGeneratorPage() {
                 type="text"
                 value={scanInput}
                 onChange={(e) => setScanInput(e.target.value)}
-                placeholder="Aguardando bipe ou digite o código B2M-XXXXXX..."
+                placeholder="Waiting for scan or enter code B2M-XXXXXX..."
                 disabled={scanLoading}
                 style={{
                   flex: 1,
@@ -726,17 +726,17 @@ export default function QRGeneratorPage() {
                   fontSize: '15px'
                 }}
               >
-                {scanLoading ? 'Processando...' : '⚡ Confirmar Bipe'}
+                {scanLoading ? 'Processing...' : '⚡ Confirm Scan'}
               </button>
             </form>
 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
               <h3 style={{ fontSize: '14px', fontWeight: '700', color: '#334155', margin: 0 }}>
-                Sessão Atual de Bipes ({scanLogs.length} itens processados)
+                Current Scan Session ({scanLogs.length} items processed)
               </h3>
               {scanLogs.length > 0 && (
                 <button onClick={() => setScanLogs([])} style={{ background: 'none', border: 'none', color: '#64748b', fontSize: '12px', cursor: 'pointer' }}>
-                  Limpar Logs
+                  Clear Logs
                 </button>
               )}
             </div>
@@ -744,17 +744,17 @@ export default function QRGeneratorPage() {
             <div style={{ background: '#f8fafc', borderRadius: '8px', border: '1px solid #e2e8f0', maxHeight: '350px', overflowY: 'auto' }}>
               {scanLogs.length === 0 ? (
                 <div style={{ padding: '32px', textAlign: 'center', color: '#94a3b8', fontSize: '14px' }}>
-                  Aguardando o primeiro bipe com o scanner...
+                  Waiting for the first scan...
                 </div>
               ) : (
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
                   <thead>
                     <tr style={{ background: '#f1f5f9', borderBottom: '1px solid #e2e8f0', textAlign: 'left', color: '#475569' }}>
-                      <th style={{ padding: '8px 12px' }}>Hora</th>
-                      <th style={{ padding: '8px 12px' }}>Código QR</th>
-                      <th style={{ padding: '8px 12px' }}>Status Atualizado</th>
-                      <th style={{ padding: '8px 12px' }}>Resultado</th>
-                      <th style={{ padding: '8px 12px', textAlign: 'right' }}>Ação</th>
+                      <th style={{ padding: '8px 12px' }}>Time</th>
+                      <th style={{ padding: '8px 12px' }}>QR Code</th>
+                      <th style={{ padding: '8px 12px' }}>Updated Status</th>
+                      <th style={{ padding: '8px 12px' }}>Result</th>
+                      <th style={{ padding: '8px 12px', textAlign: 'right' }}>Action</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -770,13 +770,13 @@ export default function QRGeneratorPage() {
                           ) : '-'}
                         </td>
                         <td style={{ padding: '8px 12px', fontWeight: '600', color: log.success ? '#16a34a' : '#dc2626' }}>
-                          {log.success ? '✅ Atualizado com Sucesso' : `❌ ${log.error}`}
+                          {log.success ? '✅ Updated Successfully' : `❌ ${log.error}`}
                         </td>
                         <td style={{ padding: '8px 12px', textAlign: 'right' }}>
                           {log.success && (
                             <button
                               onClick={() => handleUndoScan(log)}
-                              title="Remover bipe e desfazer entrada no estoque"
+                              title="Remove scan and undo stock entry"
                               style={{
                                 padding: '4px 10px',
                                 fontSize: '11px',
@@ -788,7 +788,7 @@ export default function QRGeneratorPage() {
                                 cursor: 'pointer'
                               }}
                             >
-                              🗑️ Apagar / Desfazer
+                              🗑️ Delete / Undo
                             </button>
                           )}
                         </td>

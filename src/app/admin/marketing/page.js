@@ -67,21 +67,21 @@ export default async function AdminMarketingPage({ searchParams }) {
     <div className="admin-page">
       <header className="admin-page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <div>
-          <h2>📈 Marketing & Trafeego</h2>
-          <p>Visão geral de aquisição e conversões do site.</p>
+          <h2>📈 Marketing &amp; Traffic</h2>
+          <p>Overview of website acquisition and conversions.</p>
         </div>
         <div style={{ display: 'flex', gap: '8px', backgroundColor: '#e2e8f0', padding: '4px', borderRadius: '8px' }}>
           <Link 
             href="/admin/marketing?days=7"
             style={{ padding: '6px 12px', fontSize: '13px', fontWeight: '500', borderRadius: '4px', textDecoration: 'none', background: daysFilter === 7 ? '#fff' : 'transparent', color: daysFilter === 7 ? '#0f172a' : '#64748b', boxShadow: daysFilter === 7 ? '0 1px 2px rgba(0,0,0,0.1)' : 'none' }}
           >
-            Últimos 7 dias
+            Last 7 days
           </Link>
           <Link 
             href="/admin/marketing?days=30"
             style={{ padding: '6px 12px', fontSize: '13px', fontWeight: '500', borderRadius: '4px', textDecoration: 'none', background: daysFilter === 30 ? '#fff' : 'transparent', color: daysFilter === 30 ? '#0f172a' : '#64748b', boxShadow: daysFilter === 30 ? '0 1px 2px rgba(0,0,0,0.1)' : 'none' }}
           >
-            Últimos 30 dias
+            Last 30 days
           </Link>
         </div>
       </header>

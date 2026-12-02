@@ -449,7 +449,7 @@ export default function ChatWindow({
                   )}
                   {msg.type === 'location' && (
                     <a href={`https://www.google.com/maps/search/?api=1&query=${msg.content.lat},${msg.content.lng}`} target="_blank" rel="noreferrer" style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'inherit', textDecoration: 'none', fontWeight: '500' }}>
-                      📍 Ver Localização no Mapa
+                      📍 View Location on Map
                     </a>
                   )}
                 </div>
@@ -512,12 +512,12 @@ export default function ChatWindow({
             borderRadius: '16px',
             color: '#166534'
           }}>
-            <h4 style={{ margin: '0 0 8px', fontSize: '1.1rem' }}>🤝 Obrigado por fazer parte da nossa rede de kindness.</h4>
+            <h4 style={{ margin: '0 0 8px', fontSize: '1.1rem' }}>🤝 Thank you for being part of our kindness network.</h4>
             <p style={{ margin: '0 0 16px', fontSize: '0.95rem', lineHeight: 1.5 }}>
-              Honrando a privacidade do nosso cliente, essa conversa foi concluída e finalizada.
+              To protect our customer&apos;s privacy, this conversation has been completed and closed.
             </p>
             <Link href="/" target="_blank" className="btn" style={{ background: '#16a34a', color: '#fff', padding: '8px 16px', fontSize: '0.9rem', display: 'inline-block' }}>
-              Descubra a Back2Me
+              Discover Back2Me
             </Link>
           </div>
         )}
