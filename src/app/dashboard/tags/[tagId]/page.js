@@ -5,6 +5,13 @@ import { createClient } from '@/lib/supabase/client';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import IncomingShipmentWidget from '@/app/components/dashboard/IncomingShipmentWidget';
+import {
+  SYNTHETIC_E164_PHONE_EXAMPLE,
+  SYNTHETIC_INTL_E164_PHONE_EXAMPLE,
+  normalizeOptionalTagPhone,
+  buildTagUpdatePayload,
+  assertSingleTagUpdated,
+} from '@/lib/tag-edit-utils';
 
 export default function TagDetailPage() {
   const params = useParams();
@@ -20,13 +27,14 @@ export default function TagDetailPage() {
   const fileInputRef = useRef(null);
   const [photoPreview, setPhotoPreview] = useState(null);
   const [photoFile, setPhotoFile] = useState(null);
+  const [photoRemoved, setPhotoRemoved] = useState(false);
 
   const [formData, setFormData] = useState({
     assigned_to: '',
     category: '',
     owner_message: '',
     medical_info: '',
-    photo_url: '',
+    photo_url: null,
     phone: ''
   });
 
@@ -58,9 +66,11 @@ export default function TagDetailPage() {
       category: data.category || 'other',
       owner_message: data.owner_message || '',
       medical_info: data.medical_info || '',
-      photo_url: data.photo_url || '',
+      photo_url: data.photo_url || null,
       phone: data.phone || ''
     });
+    setPhotoFile(null);
+    setPhotoRemoved(false);
     setPhotoPreview(data.photo_url ? `/api/media/tag-photo?tagId=${encodeURIComponent(data.id)}` : null);
     setLoading(false);
   }
@@ -85,11 +95,24 @@ export default function TagDetailPage() {
     }
 
     setPhotoFile(file);
+    setPhotoRemoved(false);
     const reader = new FileReader();
     reader.onloadend = () => {
       setPhotoPreview(reader.result);
     };
     reader.readAsDataURL(file);
+    setError('');
+    setSuccessMsg('');
+  };
+
+  const handlePhotoRemove = () => {
+    setPhotoFile(null);
+    setPhotoPreview(null);
+    setPhotoRemoved(true);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+    setError('');
     setSuccessMsg('');
   };
 
@@ -125,24 +148,23 @@ export default function TagDetailPage() {
     }
     setSaving(true);
     setError('');
+    setSuccessMsg('');
 
-    if (formData.phone) {
-      const phoneRegex = /^\+[1-9]\d{1,14}$/;
-      if (!phoneRegex.test(formData.phone)) {
-        setError('Phone number must be in E.164 international format (e.g., +16063320861)');
-        setSaving(false);
-        return;
-      }
+    const phoneResult = normalizeOptionalTagPhone(formData.phone);
+    if (!phoneResult.valid) {
+      setError(phoneResult.error);
+      setSaving(false);
+      return;
     }
 
     try {
-      let finalPhotoUrl = formData.photo_url;
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) throw new Error('You must be signed in to update this tag.');
+
+      let uploadedPhotoUrl = null;
 
       // Upload new photo if selected (owner-folder-scoped inside private `tag-photos` bucket)
       if (photoFile) {
-        const { data: { user } } = await supabase.auth.getUser();
-        if (!user) throw new Error('You must be signed in to upload a photo.');
-
         const mimeExtMap = {
           'image/jpeg': 'jpg',
           'image/png': 'png',
@@ -163,33 +185,48 @@ export default function TagDetailPage() {
           throw new Error('Failed to upload photo: ' + uploadError.message);
         }
 
-        finalPhotoUrl = `/api/media/tag-photo?tagId=${encodeURIComponent(tag.id)}&p=${encodeURIComponent(filePath)}`;
+        uploadedPhotoUrl = `/api/media/tag-photo?tagId=${encodeURIComponent(tag.id)}&p=${encodeURIComponent(filePath)}`;
       }
 
-      const updateData = {
-        assigned_to: formData.assigned_to,
+      const updateData = buildTagUpdatePayload({
+        assignedTo: formData.assigned_to,
         category: formData.category,
-        owner_message: formData.owner_message,
-        medical_info: formData.medical_info,
-        photo_url: finalPhotoUrl,
-        phone: formData.phone,
-      };
+        ownerMessage: formData.owner_message,
+        medicalInfo: formData.medical_info,
+        normalizedPhone: phoneResult.phone,
+        uploadedPhotoUrl,
+        removePhoto: photoRemoved && Boolean(tag.photo_url),
+      });
 
-      const { error } = await supabase
+      const updateRes = await supabase
         .from('tags')
         .update(updateData)
-        .eq('id', tag.id);
+        .eq('id', tag.id)
+        .eq('user_id', user.id)
+        .select('id, assigned_to, category, owner_message, medical_info, photo_url, phone');
 
-      if (error) {
-        throw error;
-      }
+      const savedTag = assertSingleTagUpdated(updateRes);
 
-      setFormData(updateData);
-      setPhotoFile(null); // Clear selected file state
-      setSuccessMsg('Changes saved successfully');
+      setTag((prev) => (prev ? { ...prev, ...savedTag } : prev));
+      setFormData({
+        assigned_to: savedTag.assigned_to || '',
+        category: savedTag.category || 'other',
+        owner_message: savedTag.owner_message || '',
+        medical_info: savedTag.medical_info || '',
+        photo_url: savedTag.photo_url || null,
+        phone: savedTag.phone || '',
+      });
+      setPhotoFile(null);
+      setPhotoRemoved(false);
+      setPhotoPreview(
+        savedTag.photo_url
+          ? `/api/media/tag-photo?tagId=${encodeURIComponent(savedTag.id)}&t=${Date.now()}`
+          : null
+      );
+      setSuccessMsg('Changes saved successfully.');
 
     } catch (err) {
-      setError(err.message);
+      setError(err?.message || 'Failed to save changes.');
     } finally {
       setSaving(false);
     }
@@ -262,14 +299,14 @@ export default function TagDetailPage() {
 
             {/* Photo Section */}
             <div className="form-group" style={{ marginBottom: '24px' }}>
-              <label>Tag Photo</label>
+              <label>Tag Photo (Optional)</label>
               <div style={{ display: 'flex', gap: '16px', alignItems: 'center' }}>
                 <div 
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={() => tag.status !== 'deactivated' && fileInputRef.current?.click()}
                   style={{
                     width: '100px', height: '100px', borderRadius: '16px', background: '#f8f9fb', 
                     border: '1px dashed #d0d5dd', display: 'flex', alignItems: 'center', justifyContent: 'center',
-                    cursor: 'pointer', overflow: 'hidden', flexShrink: 0
+                    cursor: tag.status === 'deactivated' ? 'default' : 'pointer', overflow: 'hidden', flexShrink: 0
                   }}
                 >
                   {photoPreview ? (
@@ -279,10 +316,29 @@ export default function TagDetailPage() {
                   )}
                 </div>
                 <div style={{ flex: 1 }}>
-                  <button type="button" onClick={() => fileInputRef.current?.click()} className="btn btn-outline" style={{ padding: '6px 12px', fontSize: '0.8rem', marginBottom: '6px' }}>
-                    {photoPreview ? 'Change Photo' : 'Upload Photo'}
-                  </button>
-                  <p style={{ margin: 0, fontSize: '0.75rem', color: '#888' }}>JPEG, PNG up to 5MB. Clear photos help finders identify items/people faster.</p>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={saving || tag.status === 'deactivated'}
+                      className="btn btn-outline"
+                      style={{ padding: '6px 12px', fontSize: '0.8rem' }}
+                    >
+                      {photoPreview ? 'Change Photo' : 'Upload Photo'}
+                    </button>
+                    {photoPreview && tag.status !== 'deactivated' && (
+                      <button
+                        type="button"
+                        onClick={handlePhotoRemove}
+                        disabled={saving}
+                        className="btn btn-outline"
+                        style={{ padding: '6px 12px', fontSize: '0.8rem', color: '#dc2626', borderColor: '#fecaca' }}
+                      >
+                        Remove Photo
+                      </button>
+                    )}
+                  </div>
+                  <p style={{ margin: 0, fontSize: '0.75rem', color: '#888' }}>Optional. JPEG, PNG, WebP, or GIF up to 5MB.</p>
                   <input type="file" accept="image/*" ref={fileInputRef} onChange={handlePhotoSelect} style={{ display: 'none' }} />
                 </div>
               </div>
@@ -322,13 +378,13 @@ export default function TagDetailPage() {
                 type="tel"
                 id="phone"
                 name="phone"
-                placeholder="e.g. +16063320861"
+                placeholder={`e.g. ${SYNTHETIC_E164_PHONE_EXAMPLE}`}
                 value={formData.phone}
                 onChange={handleChange}
                 style={{ fontFamily: 'monospace', letterSpacing: '1px' }}
               />
               <p style={{ margin: '4px 0 0', fontSize: '0.75rem', color: '#888' }}>
-                Finders can call you, but your number stays private. (Leave blank to use your user profile's phone globally).
+                International E.164 format with country code (e.g., {SYNTHETIC_E164_PHONE_EXAMPLE} or {SYNTHETIC_INTL_E164_PHONE_EXAMPLE}). Finders can call you while your number stays private. Leave blank to use your user profile&apos;s phone globally.
               </p>
             </div>
 
@@ -353,6 +409,27 @@ export default function TagDetailPage() {
                 style={{ width: '100%', padding: '12px 16px', border: '1px solid #d0d5dd', borderRadius: '10px', fontSize: '0.95rem', fontFamily: 'inherit' }}
               />
             </div>
+
+            {error && (
+              <div className="login-error" role="alert" style={{ marginTop: '12px', marginBottom: 0 }}>
+                {error}
+              </div>
+            )}
+            {successMsg && (
+              <div
+                role="status"
+                style={{
+                  background: '#dcfce7',
+                  color: '#16a34a',
+                  padding: '10px 14px',
+                  borderRadius: '8px',
+                  marginTop: '12px',
+                  fontSize: '0.85rem',
+                }}
+              >
+                {successMsg}
+              </div>
+            )}
 
             <div style={{ marginTop: "16px", display: "flex", justifyContent: "flex-end" }}>
               <button type="submit" className="btn btn-navy" disabled={saving || tag.status === "deactivated"}>

@@ -4,6 +4,10 @@ import { useState, useRef, useEffect, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import QRScanner from './QRScanner';
+import {
+  SYNTHETIC_E164_PHONE_EXAMPLE,
+  normalizeRequiredTagPhone,
+} from '@/lib/tag-edit-utils';
 
 function ActivateForm() {
   const router = useRouter();
@@ -119,22 +123,14 @@ function ActivateForm() {
     setLoading(true);
     setError('');
 
-    let cleanedPhone = formData.phone.replace(/[\s\-\(\)]/g, '');
-    
-    if (!cleanedPhone.startsWith('+')) {
-      setError('Please include your country code starting with + (e.g., +5511999999999 for Brazil or +1 for US)');
+    const phoneResult = normalizeRequiredTagPhone(formData.phone);
+    if (!phoneResult.valid) {
+      setError(phoneResult.error);
       setLoading(false);
       return;
     }
-    
-    const phoneRegex = /^\+[1-9]\d{1,14}$/;
-    if (!phoneRegex.test(cleanedPhone)) {
-      setError('Phone number is invalid. Example format: +5511999999999');
-      setLoading(false);
-      return;
-    }
-    
-    const submitData = { ...formData, phone: cleanedPhone };
+
+    const submitData = { ...formData, phone: phoneResult.phone };
 
     try {
       const { data: { user } } = await supabase.auth.getUser();
@@ -263,7 +259,7 @@ function ActivateForm() {
               type="tel"
               id="phone"
               name="phone"
-              placeholder="e.g. +16063320861"
+              placeholder={`e.g. ${SYNTHETIC_E164_PHONE_EXAMPLE}`}
               value={formData.phone}
               onChange={handleChange}
               required
