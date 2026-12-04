@@ -138,14 +138,52 @@ async function main() {
     assert.strictEqual(validation.missing.length, 12);
   });
 
-  await runTest('Stripe Live mode rejects accidental Sandbox ID collision in STRIPE_LIVE_* env vars', async () => {
-    const pollutedLive = {
+  await runTest('Stripe Live mode accepts copied Live Product IDs shared with Sandbox while rejecting Sandbox Price IDs', async () => {
+    const sharedProdLiveEnv = {
       ...makeSyntheticLiveEnv(),
-      STRIPE_LIVE_PRICE_STARTER_MONTHLY: catalogMod.SANDBOX_REUSABLE_PRICES.starter.month.priceId,
+      STRIPE_LIVE_PRODUCT_STARTER: catalogMod.SANDBOX_REUSABLE_PRICES.starter.productId,
+      STRIPE_LIVE_PRODUCT_PLUS: catalogMod.SANDBOX_REUSABLE_PRICES.plus.productId,
+      STRIPE_LIVE_PRODUCT_ELITE: catalogMod.SANDBOX_REUSABLE_PRICES.elite.productId,
+      STRIPE_LIVE_PRODUCT_EXTRA_ITEMS: catalogMod.SANDBOX_REUSABLE_PRICES.extra_items.productId,
     };
-    const validation = catalogMod.validateStripeCatalogConfig(pollutedLive);
-    assert.strictEqual(validation.valid, false);
-    assert.deepStrictEqual(validation.sandboxCollision, ['STRIPE_LIVE_PRICE_STARTER_MONTHLY']);
+    const sharedValid = catalogMod.validateStripeCatalogConfig(sharedProdLiveEnv);
+    assert.strictEqual(sharedValid.valid, true);
+    assert.strictEqual(sharedValid.mode, 'live');
+    assert.deepStrictEqual(sharedValid.missing, []);
+    assert.deepStrictEqual(sharedValid.invalid, []);
+    assert.deepStrictEqual(sharedValid.sandboxCollision, []);
+
+    const pollutedPriceLive = {
+      ...sharedProdLiveEnv,
+      STRIPE_LIVE_PRICE_STARTER_MONTHLY: catalogMod.SANDBOX_REUSABLE_PRICES.starter.month.priceId,
+      STRIPE_LIVE_PRICE_EXTRA_ITEMS_YEARLY: catalogMod.SANDBOX_REUSABLE_PRICES.extra_items.year.priceId,
+    };
+    const collisionCheck = catalogMod.validateStripeCatalogConfig(pollutedPriceLive);
+    assert.strictEqual(collisionCheck.valid, false);
+    assert.deepStrictEqual(collisionCheck.sandboxCollision, [
+      'STRIPE_LIVE_PRICE_STARTER_MONTHLY',
+      'STRIPE_LIVE_PRICE_EXTRA_ITEMS_YEARLY',
+    ]);
+  });
+
+  await runTest('Stripe Live mode rejects missing or malformed Live Product and Price IDs', async () => {
+    const missingProdEnv = { ...makeSyntheticLiveEnv() };
+    delete missingProdEnv.STRIPE_LIVE_PRODUCT_ELITE;
+    const missingCheck = catalogMod.validateStripeCatalogConfig(missingProdEnv);
+    assert.strictEqual(missingCheck.valid, false);
+    assert.deepStrictEqual(missingCheck.missing, ['STRIPE_LIVE_PRODUCT_ELITE']);
+
+    const malformedEnv = {
+      ...makeSyntheticLiveEnv(),
+      STRIPE_LIVE_PRODUCT_STARTER: 'price_WrongPrefix01',
+      STRIPE_LIVE_PRICE_PLUS_MONTHLY: 'prod_WrongPrefix02',
+    };
+    const malformedCheck = catalogMod.validateStripeCatalogConfig(malformedEnv);
+    assert.strictEqual(malformedCheck.valid, false);
+    assert.deepStrictEqual(malformedCheck.invalid, [
+      'STRIPE_LIVE_PRODUCT_STARTER',
+      'STRIPE_LIVE_PRICE_PLUS_MONTHLY',
+    ]);
   });
 
   await runTest('Stripe Live mode resolves configured Live catalog & authoritative capacity cleanly', async () => {

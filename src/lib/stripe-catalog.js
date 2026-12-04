@@ -120,9 +120,12 @@ export const STRIPE_LIVE_CATALOG_ENV_VARS = Object.freeze({
 const STRIPE_PRODUCT_ID_REGEX = /^prod_[A-Za-z0-9]+$/;
 const STRIPE_PRICE_ID_REGEX = /^price_[A-Za-z0-9]+$/;
 
-const SANDBOX_ID_SET = new Set(
+// Stripe's "Copy to live mode" legitimately preserves prod_* Product IDs while
+// generating distinct price_* Price IDs. Collision detection therefore applies
+// strictly to Sandbox Price IDs so copied Live Product IDs are accepted while
+// accidental Sandbox Price ID reuse in Live mode remains blocked.
+const SANDBOX_PRICE_ID_SET = new Set(
   Object.values(SANDBOX_REUSABLE_PRICES).flatMap((entry) => [
-    entry.productId,
     entry.month.priceId,
     entry.year.priceId,
   ])
@@ -203,7 +206,9 @@ export function getStripeCatalog(env = process.env) {
 
 /**
  * Validates that all required Stripe product and price IDs for the active mode are
- * configured, well-formed, and (in live mode) do not collide with any Sandbox ID.
+ * configured, well-formed, and (in live mode) that no Live Price ID collides with
+ * any Sandbox Price ID. Copied Live Product IDs that match Sandbox Product IDs are
+ * permitted because Stripe preserves Product IDs when copying products to Live mode.
  * Returns only env var / catalog field names (never secret values).
  */
 export function validateStripeCatalogConfig(env = process.env) {
@@ -219,16 +224,19 @@ export function validateStripeCatalogConfig(env = process.env) {
 
     const checks = [
       {
+        kind: "product",
         label: mode === "live" ? envKeys.productId : `${tierKey}.productId`,
         value: entry?.productId,
         regex: STRIPE_PRODUCT_ID_REGEX,
       },
       {
+        kind: "price",
         label: mode === "live" ? envKeys.monthPriceId : `${tierKey}.month.priceId`,
         value: entry?.month?.priceId,
         regex: STRIPE_PRICE_ID_REGEX,
       },
       {
+        kind: "price",
         label: mode === "live" ? envKeys.yearPriceId : `${tierKey}.year.priceId`,
         value: entry?.year?.priceId,
         regex: STRIPE_PRICE_ID_REGEX,
@@ -240,7 +248,7 @@ export function validateStripeCatalogConfig(env = process.env) {
         missing.push(check.label);
       } else if (!check.regex.test(check.value)) {
         invalid.push(check.label);
-      } else if (mode === "live" && SANDBOX_ID_SET.has(check.value)) {
+      } else if (mode === "live" && check.kind === "price" && SANDBOX_PRICE_ID_SET.has(check.value)) {
         sandboxCollision.push(check.label);
       }
     }
