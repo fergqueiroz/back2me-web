@@ -2,20 +2,40 @@ import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase/server';
 import EasyPostClient from '@easypost/api';
 
-const easypost = new EasyPostClient(process.env.EASYPOST_API_KEY);
+export const dynamic = 'force-dynamic';
+
+function getEasyPostValidatorClient() {
+  return new EasyPostClient(process.env.EASYPOST_API_KEY || 'easypost-webhook-verifier');
+}
 
 export async function POST(request) {
+  const webhookSecret = (process.env.EASYPOST_WEBHOOK_SECRET || '').trim();
+  if (!webhookSecret) {
+    console.error('[EasyPost Webhook] ❌ EASYPOST_WEBHOOK_SECRET is not configured — failing closed');
+    return NextResponse.json(
+      { error: 'Webhook verification is not configured' },
+      { status: 503 }
+    );
+  }
+
+  let event;
   try {
-    const rawBody = await request.text();
+    const rawBodyBuffer = Buffer.from(await request.arrayBuffer());
+    const headers = Object.fromEntries(request.headers.entries());
+    const easypost = getEasyPostValidatorClient();
 
-    // In production, you would verify the EasyPost webhook signature here.
-    // For now, we will just parse it securely.
-    const event = JSON.parse(rawBody);
+    // Official @easypost/api HMAC-SHA256 webhook signature verification
+    event = easypost.Utils.validateWebhook(rawBodyBuffer, headers, webhookSecret);
+  } catch (sigError) {
+    console.error('[EasyPost Webhook] ⚠️ Signature verification failed:', sigError?.message || 'Invalid signature');
+    return NextResponse.json({ error: 'Invalid webhook signature' }, { status: 401 });
+  }
 
-    if (event.description === 'tracker.updated') {
+  try {
+    if (event?.description === 'tracker.updated') {
       const tracker = event.result;
-      const trackingCode = tracker.tracking_code;
-      const status = tracker.status; // 'unknown', 'pre_transit', 'in_transit', 'out_for_delivery', 'delivered', 'available_for_pickup', 'return_to_sender', 'failure', 'cancelled', 'error'
+      const trackingCode = tracker?.tracking_code;
+      const status = tracker?.status; // 'unknown', 'pre_transit', 'in_transit', 'out_for_delivery', 'delivered', 'available_for_pickup', 'return_to_sender', 'failure', 'cancelled', 'error'
 
       let back2meStatus = 'label_generated';
       if (['in_transit', 'out_for_delivery'].includes(status)) {
@@ -24,13 +44,13 @@ export async function POST(request) {
         back2meStatus = 'delivered';
       }
 
-      if (back2meStatus !== 'label_generated') {
+      if (trackingCode && back2meStatus !== 'label_generated') {
         const adminClient = createAdminClient();
         await adminClient
           .from('shipments')
           .update({ status: back2meStatus })
           .eq('tracking_code', trackingCode);
-          
+
         console.log(`[EasyPost Webhook] Updated tracking ${trackingCode} to ${back2meStatus}`);
       }
     }

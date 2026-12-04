@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import Stripe from "stripe";
 import { createClient } from "@supabase/supabase-js";
-import { REUSABLE_PRICES } from "./stripe-catalog.js";
+import { getStripeCatalog, validateStripeCatalogConfig } from "./stripe-catalog.js";
 import { sendNewOrderNotifications } from "./email-service.js";
 import { normalizeOrderItem } from "./order-items.js";
 import {
@@ -458,6 +458,14 @@ export async function fulfillExistingSubscriberOrder(paymentIntentOrId, options 
         selectedOptionKey !== "keep_current_no_slots";
 
       if (needsSubscriptionChange) {
+        const catalogValidation = validateStripeCatalogConfig();
+        if (!catalogValidation.valid) {
+          throw new Error(
+            `Stripe ${catalogValidation.mode} catalog configuration is incomplete for subscription update (missing: ${catalogValidation.missing.join(", ") || "none"}, invalid: ${catalogValidation.invalid.join(", ") || "none"})`
+          );
+        }
+
+        const catalog = getStripeCatalog();
         const interval =
           liveSubscription.items?.data?.find((i) => i?.price?.recurring?.interval)?.price?.recurring
             ?.interval === "year"
@@ -465,17 +473,18 @@ export async function fulfillExistingSubscriberOrder(paymentIntentOrId, options 
             : "month";
 
         const baseItem = liveSubscription.items.data.find((i) =>
-          Object.values(REUSABLE_PRICES).some(
-            (p) => p[interval]?.priceId === i.price.id && p !== REUSABLE_PRICES.extra_items
+          ["starter", "plus", "elite"].some(
+            (tierKey) => catalog[tierKey]?.[interval]?.priceId === i.price.id
           )
         );
 
+        const extraPriceId = catalog.extra_items?.[interval]?.priceId;
         const extraItem = liveSubscription.items.data.find(
-          (i) => i.price.id === REUSABLE_PRICES.extra_items[interval]?.priceId
+          (i) => extraPriceId && i.price.id === extraPriceId
         );
 
         const targetExtraSlots = parseInt(extraSlotsCountStr, 10) || 0;
-        const targetTierPriceId = REUSABLE_PRICES[targetTier]?.[interval]?.priceId;
+        const targetTierPriceId = catalog[targetTier]?.[interval]?.priceId;
         const newItems = [];
 
         if (baseItem && targetTierPriceId && baseItem.price.id !== targetTierPriceId) {
@@ -494,8 +503,11 @@ export async function fulfillExistingSubscriberOrder(paymentIntentOrId, options 
               });
             }
           } else {
+            if (!extraPriceId) {
+              throw new Error(`Stripe extra-item price ID is not configured for ${interval} interval`);
+            }
             newItems.push({
-              price: REUSABLE_PRICES.extra_items[interval].priceId,
+              price: extraPriceId,
               quantity: targetExtraSlots,
             });
           }

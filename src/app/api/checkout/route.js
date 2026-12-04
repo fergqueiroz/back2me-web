@@ -1,13 +1,8 @@
 import Stripe from "stripe";
 import { createClient, createAdminClient } from "@/lib/supabase/server";
-import { REUSABLE_PRICES, TAX_CODES } from "@/lib/stripe-catalog";
+import { getStripeCatalog, validateStripeCatalogConfig, TAX_CODES } from "@/lib/stripe-catalog";
 
-const secretKey = process.env.STRIPE_SECRET_KEY;
-if (!secretKey || !secretKey.startsWith("sk_test_")) {
-  console.warn("WARNING: Stripe secret key is not a test key. Strict Sandbox enforcement active.");
-}
-
-const stripe = new Stripe(secretKey);
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
 // Map<email, { count: number, windowStart: number }>
 const checkoutFailures = new Map();
@@ -87,8 +82,23 @@ export async function POST(request) {
     }
 
     // ── 4. Plan & Reusable Catalog Pricing ────────────────────────
+    const catalogValidation = validateStripeCatalogConfig();
+    if (!catalogValidation.valid) {
+      console.error("[Checkout] Stripe catalog configuration is incomplete for active mode:", {
+        mode: catalogValidation.mode,
+        missing: catalogValidation.missing,
+        invalid: catalogValidation.invalid,
+        sandboxCollision: catalogValidation.sandboxCollision,
+      });
+      return Response.json(
+        { error: "Subscription billing is temporarily unavailable. Please try again later." },
+        { status: 503 }
+      );
+    }
+
+    const catalog = getStripeCatalog();
     const interval = billingCycle === "yearly" ? "year" : "month";
-    const selectedPlanConfig = REUSABLE_PRICES[plan] || REUSABLE_PRICES.starter;
+    const selectedPlanConfig = catalog[plan] || catalog.starter;
     const basePriceDef = selectedPlanConfig[interval];
 
     if (!basePriceDef || !basePriceDef.priceId) {
@@ -159,7 +169,7 @@ export async function POST(request) {
     // Extra items beyond plan limit
     const planLimit = selectedPlanConfig.limit || 3;
     const extraItemsCount = Math.max(0, totalItemsCount - planLimit);
-    const extraPriceDef = REUSABLE_PRICES.extra_items[interval];
+    const extraPriceDef = catalog.extra_items[interval];
 
     const shippingAddress = {
       line1: (shippingInfo?.customerAddress?.line1 || shippingInfo?.address?.line1 || shippingInfo?.address?.street || "").trim(),
@@ -208,7 +218,7 @@ export async function POST(request) {
     let customerId = profile?.stripe_customer_id || null;
 
     if (!customerId) {
-      // Create dedicated customer in Stripe Sandbox linked to user
+      // Create dedicated Stripe customer linked to user
       const newCustomer = await stripe.customers.create({
         email: emailNormalized,
         name: customerName,

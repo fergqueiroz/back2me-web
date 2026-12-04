@@ -10,7 +10,6 @@ import { resolveReconciledHardwareItems } from '@/lib/order-items';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 const easypost = new EasyPostClient(process.env.EASYPOST_API_KEY);
-const webhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
 
 // ── Disable Next.js body parsing — Stripe needs the raw body ──
 export const dynamic = 'force-dynamic';
@@ -18,7 +17,13 @@ export const dynamic = 'force-dynamic';
 export async function POST(request) {
   let event;
 
-  // ── 1. Verify webhook signature ────────────────────────────────
+  // ── 1. Mandatory fail-closed Stripe webhook signature verification ──
+  const webhookSecret = (process.env.STRIPE_WEBHOOK_SECRET || '').trim();
+  if (!webhookSecret) {
+    console.error('[Webhook] ❌ STRIPE_WEBHOOK_SECRET is not configured — failing closed');
+    return Response.json({ error: 'Webhook verification is not configured' }, { status: 503 });
+  }
+
   try {
     const rawBody = await request.text();
     const signature = request.headers.get('stripe-signature');
@@ -28,13 +33,7 @@ export async function POST(request) {
       return Response.json({ error: 'Missing signature' }, { status: 400 });
     }
 
-    if (!webhookSecret) {
-      // In development without CLI, skip verification but log warning
-      console.warn('[Webhook] ⚠️ STRIPE_WEBHOOK_SECRET not set — skipping signature verification');
-      event = JSON.parse(rawBody);
-    } else {
-      event = stripe.webhooks.constructEvent(rawBody, signature, webhookSecret);
-    }
+    event = stripe.webhooks.constructEvent(rawBody, signature, webhookSecret);
   } catch (err) {
     console.error(`[Webhook] ⚠️ Signature verification failed: ${err.message}`);
     return Response.json({ error: 'Invalid signature' }, { status: 400 });

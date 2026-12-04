@@ -1,4 +1,4 @@
-import { REUSABLE_PRICES } from "./stripe-catalog.js";
+import { getStripeCatalog } from "./stripe-catalog.js";
 
 const BASE_PLAN_TIERS = ["starter", "plus", "elite"];
 
@@ -16,14 +16,14 @@ function extractInterval(item) {
   return iv === "year" || iv === "month" ? iv : null;
 }
 
-function matchBasePlanTier(item) {
+function matchBasePlanTier(item, catalog) {
   const priceId = extractPriceId(item);
   const productId = extractProductId(item);
 
   // First pass: exact catalog priceId match takes strict precedence
   if (priceId) {
     for (const tierKey of BASE_PLAN_TIERS) {
-      const def = REUSABLE_PRICES[tierKey];
+      const def = catalog[tierKey];
       if (!def) continue;
       if (priceId === def.month?.priceId || priceId === def.year?.priceId) {
         return {
@@ -40,9 +40,9 @@ function matchBasePlanTier(item) {
   // Second pass: productId match when priceId is not in static catalog
   if (productId) {
     for (const tierKey of BASE_PLAN_TIERS) {
-      const def = REUSABLE_PRICES[tierKey];
+      const def = catalog[tierKey];
       if (!def) continue;
-      if (productId === def.productId) {
+      if (def.productId && productId === def.productId) {
         return {
           plan: tierKey,
           baseLimit: def.limit,
@@ -55,15 +55,15 @@ function matchBasePlanTier(item) {
   return null;
 }
 
-function isExtraSlotsItem(item) {
-  const extraDef = REUSABLE_PRICES.extra_items;
+function isExtraSlotsItem(item, catalog) {
+  const extraDef = catalog.extra_items;
   if (!extraDef) return false;
   const priceId = extractPriceId(item);
   const productId = extractProductId(item);
 
   return Boolean(
     (priceId && (priceId === extraDef.month?.priceId || priceId === extraDef.year?.priceId)) ||
-    (productId && productId === extraDef.productId)
+    (productId && extraDef.productId && productId === extraDef.productId)
   );
 }
 
@@ -80,7 +80,8 @@ function isExtraSlotsItem(item) {
  *   so callers retrieve the live subscription from Stripe and refuse to overwrite
  *   customer capacity with stale metadata.
  */
-export function resolveAuthoritativeSubscriptionCapacity(subscription) {
+export function resolveAuthoritativeSubscriptionCapacity(subscription, options = {}) {
+  const catalog = options.catalog || getStripeCatalog(options.env);
   const items = Array.isArray(subscription?.items?.data) ? subscription.items.data : [];
 
   if (items.length === 0) {
@@ -104,7 +105,7 @@ export function resolveAuthoritativeSubscriptionCapacity(subscription) {
   const extraItems = [];
 
   for (const item of items) {
-    if (isExtraSlotsItem(item)) {
+    if (isExtraSlotsItem(item, catalog)) {
       const qty = Number(item.quantity);
       if (!Number.isInteger(qty) || qty < 0) {
         return {
@@ -125,7 +126,7 @@ export function resolveAuthoritativeSubscriptionCapacity(subscription) {
       continue;
     }
 
-    const baseMatch = matchBasePlanTier(item);
+    const baseMatch = matchBasePlanTier(item, catalog);
     if (baseMatch) {
       if (matchedBase) {
         return {
