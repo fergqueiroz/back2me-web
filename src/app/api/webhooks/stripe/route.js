@@ -7,6 +7,12 @@ import { fulfillExistingSubscriberOrder, waitForFulfillmentLock } from '@/lib/ex
 import { resolveAuthoritativeCapacityWithStripeLookup } from '@/lib/subscription-capacity';
 import { sendNewOrderNotifications } from '@/lib/email-service';
 import { resolveReconciledHardwareItems } from '@/lib/order-items';
+import {
+  extractInvoicePaymentIntentId,
+  syncChargeRefundToOrder,
+  syncRefundUpdateToOrder,
+  syncCreditNoteRefundToOrder,
+} from '@/lib/stripe-refund-sync';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 const easypost = new EasyPostClient(process.env.EASYPOST_API_KEY);
@@ -90,10 +96,32 @@ export async function POST(request) {
         await handleCustomerUpdated(event.data.object);
         break;
 
-      // ━━━ DISPUTES ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+      // ━━━ DISPUTES & REFUNDS ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 
       case 'charge.dispute.created':
         await handleDisputeCreated(event.data.object);
+        break;
+
+      case 'charge.refunded':
+        await syncChargeRefundToOrder(event.data.object, {
+          stripeClient: stripe,
+          adminClient: createAdminClient(),
+        });
+        break;
+
+      case 'refund.updated':
+        await syncRefundUpdateToOrder(event.data.object, {
+          stripeClient: stripe,
+          adminClient: createAdminClient(),
+        });
+        break;
+
+      case 'credit_note.created':
+      case 'credit_note.updated':
+        await syncCreditNoteRefundToOrder(event.data.object, {
+          stripeClient: stripe,
+          adminClient: createAdminClient(),
+        });
         break;
 
       // ━━━ PAYMENT METHOD ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -552,9 +580,7 @@ async function handlePaymentSucceeded(invoice) {
 
   // ── 3. Create persistent order record if physical products were purchased ──
   if (hardwareItems.length > 0) {
-    const paymentIntentId = typeof invoice.payment_intent === 'string'
-      ? invoice.payment_intent
-      : invoice.payment_intent?.id;
+    const paymentIntentId = extractInvoicePaymentIntentId(invoice);
 
     const paymentId = invoice.id;
     const { data: existingOrder, error: existingOrderErr } = await adminClient

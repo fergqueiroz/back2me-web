@@ -1,8 +1,7 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
 import { createClient } from '@/lib/supabase/client';
-import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 
 export default function UpdatePasswordPage() {
@@ -12,8 +11,7 @@ export default function UpdatePasswordPage() {
   const [success, setSuccess] = useState(false);
   const [error, setError] = useState('');
 
-  const supabase = createClient();
-  const router = useRouter();
+  const supabase = useMemo(() => createClient(), []);
 
   const handleUpdate = async (e) => {
     e.preventDefault();
@@ -32,9 +30,9 @@ export default function UpdatePasswordPage() {
       setLoading(false);
     } else {
       setSuccess(true);
-      // Wait a moment then redirect to dashboard
+      // Wait a moment then redirect cleanly with full page navigation
       setTimeout(() => {
-        router.push('/dashboard');
+        window.location.assign('/dashboard');
       }, 2000);
     }
   };

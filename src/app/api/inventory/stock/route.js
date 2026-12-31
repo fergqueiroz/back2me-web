@@ -40,6 +40,7 @@ export async function GET() {
       const { data: unfulfilledOrders } = await supabase
         .from('orders')
         .select('items')
+        .eq('payment_status', 'paid')
         .neq('fulfillment_status', 'shipped')
         .neq('fulfillment_status', 'cancelled');
 

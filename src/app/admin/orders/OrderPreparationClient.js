@@ -16,6 +16,9 @@ export function OrderPreparationModal({ order, onClose, onOrderUpdated }) {
   const totalScanned = (currentOrder.items || []).reduce((sum, i) => sum + (i.scanned_quantity || 0), 0);
   const allScanned = totalScanned >= totalRequired;
   const isShipped = currentOrder.fulfillment_status === 'shipped';
+  const isRefunded = currentOrder.payment_status === 'refunded';
+  const isCancelled = currentOrder.fulfillment_status === 'cancelled';
+  const isPreparationBlocked = isShipped || isRefunded || isCancelled || currentOrder.payment_status !== 'paid';
 
   const handleScanSubmit = async (e) => {
     e.preventDefault();
@@ -79,11 +82,37 @@ export function OrderPreparationModal({ order, onClose, onOrderUpdated }) {
                 fontWeight: '700', 
                 padding: '3px 8px', 
                 borderRadius: '12px',
-                backgroundColor: isShipped ? '#d1fae5' : allScanned ? '#dbeafe' : '#fef3c7',
-                color: isShipped ? '#065f46' : allScanned ? '#1e40af' : '#92400e',
+                backgroundColor: isRefunded
+                  ? '#fee2e2'
+                  : isCancelled
+                    ? '#f1f5f9'
+                    : isShipped
+                      ? '#d1fae5'
+                      : allScanned
+                        ? '#dbeafe'
+                        : '#fef3c7',
+                color: isRefunded
+                  ? '#991b1b'
+                  : isCancelled
+                    ? '#475569'
+                    : isShipped
+                      ? '#065f46'
+                      : allScanned
+                        ? '#1e40af'
+                        : '#92400e',
                 textTransform: 'uppercase'
               }}>
-                {isShipped ? 'Shipped' : allScanned ? 'Ready to Ship' : 'Awaiting Preparation'}
+                {isRefunded && isShipped
+                  ? 'Shipped · Refunded'
+                  : isRefunded
+                    ? 'Refunded · Cancelled'
+                    : isCancelled
+                      ? 'Cancelled'
+                      : isShipped
+                        ? 'Shipped'
+                        : allScanned
+                          ? 'Ready to Ship'
+                          : 'Awaiting Preparation'}
               </span>
             </div>
             <p style={{ margin: '4px 0 0', fontSize: '13px', color: '#64748b' }}>
@@ -121,11 +150,11 @@ export function OrderPreparationModal({ order, onClose, onOrderUpdated }) {
             </div>
             <div>
               <div style={{ fontWeight: '600', color: '#475569', marginBottom: '4px' }}>💳 Order Financials</div>
-              <div style={{ color: '#334155' }}>Hardware Subtotal: <strong>$${Number(currentOrder.hardware_subtotal || 0).toFixed(2)}</strong></div>
-              <div style={{ color: '#334155' }}>Shipping ({currentOrder.shipping_method || 'Standard'}): <strong>$${Number(currentOrder.shipping_cost || 0).toFixed(2)}</strong></div>
-              <div style={{ color: '#334155' }}>Sales Tax: <strong>$${Number(currentOrder.tax_amount || 0).toFixed(2)}</strong></div>
+              <div style={{ color: '#334155' }}>Hardware Subtotal: <strong>${Number(currentOrder.hardware_subtotal || 0).toFixed(2)}</strong></div>
+              <div style={{ color: '#334155' }}>Shipping ({currentOrder.shipping_method || 'Standard'}): <strong>${Number(currentOrder.shipping_cost || 0).toFixed(2)}</strong></div>
+              <div style={{ color: '#334155' }}>Sales Tax: <strong>${Number(currentOrder.tax_amount || 0).toFixed(2)}</strong></div>
               <div style={{ color: '#0f172a', fontWeight: '700', marginTop: '4px', borderTop: '1px dashed #cbd5e1', paddingTop: '4px' }}>
-                Total Paid: $${Number(currentOrder.total_amount || 0).toFixed(2)}
+                Total Paid: ${Number(currentOrder.total_amount || 0).toFixed(2)}
               </div>
             </div>
           </div>
@@ -214,8 +243,27 @@ export function OrderPreparationModal({ order, onClose, onOrderUpdated }) {
             </table>
           </div>
 
+          {/* Refunded / Cancelled Read-Only Notice */}
+          {(isRefunded || isCancelled) && (
+            <div style={{
+              padding: '12px 16px',
+              borderRadius: '8px',
+              backgroundColor: isRefunded ? '#fef2f2' : '#f8fafc',
+              border: `1px solid ${isRefunded ? '#fecaca' : '#cbd5e1'}`,
+              color: isRefunded ? '#991b1b' : '#475569',
+              fontSize: '13px',
+              fontWeight: '500',
+            }}>
+              {isRefunded && isShipped
+                ? 'This shipped order was refunded in Stripe. Order history and physical stock records are preserved; shipped merchandise is not automatically restocked.'
+                : isRefunded
+                  ? 'This order was fully refunded in Stripe and cancelled. Further preparation, QR allocation, and shipment are blocked.'
+                  : 'This order is cancelled. Further preparation, QR allocation, and shipment are blocked.'}
+            </div>
+          )}
+
           {/* Barcode Scanner Input (Visible when unfulfilled / scanning in progress) */}
-          {!isShipped && !allScanned && (
+          {!isPreparationBlocked && !allScanned && (
             <div style={{ background: '#fff7ed', padding: '16px', borderRadius: '8px', border: '1px solid #fed7aa' }}>
               <div style={{ fontWeight: '600', color: '#9a3412', marginBottom: '4px', display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <span>📷 Manual QR Code Scanner</span>
@@ -274,7 +322,7 @@ export function OrderPreparationModal({ order, onClose, onOrderUpdated }) {
           )}
 
           {/* Shipping Confirmation Section */}
-          {!isShipped && (
+          {!isPreparationBlocked && (
             <div style={{ background: allScanned ? '#f0fdf4' : '#f8fafc', padding: '16px', borderRadius: '8px', border: `1px solid ${allScanned ? '#bbf7d0' : '#e2e8f0'}` }}>
               <div style={{ fontWeight: '600', color: allScanned ? '#166534' : '#475569', marginBottom: '8px' }}>
                 🚚 Shipping Confirmation
@@ -366,10 +414,19 @@ export function OrdersTableClient({ orders: initialOrders }) {
   const [selectedOrder, setSelectedOrder] = useState(null);
   const [filter, setFilter] = useState('all');
 
+  const isAwaitingFulfillment = (o) =>
+    o.payment_status === 'paid' &&
+    o.fulfillment_status !== 'shipped' &&
+    o.fulfillment_status !== 'cancelled';
+
+  const isRefundedOrCancelled = (o) =>
+    o.payment_status === 'refunded' || o.fulfillment_status === 'cancelled';
+
   const filteredOrders = orders.filter(o => {
-    if (filter === 'unfulfilled') return o.fulfillment_status !== 'shipped';
+    if (filter === 'unfulfilled') return isAwaitingFulfillment(o);
     if (filter === 'shipped') return o.fulfillment_status === 'shipped';
-    if (filter === 'ready') return o.fulfillment_status === 'ready_to_ship';
+    if (filter === 'refunded') return isRefundedOrCancelled(o);
+    if (filter === 'ready') return o.payment_status === 'paid' && o.fulfillment_status === 'ready_to_ship';
     return true;
   });
 
@@ -378,8 +435,17 @@ export function OrdersTableClient({ orders: initialOrders }) {
     setSelectedOrder(updatedOrder);
   };
 
-  const getStatusBadge = (status) => {
-    switch (status) {
+  const getStatusBadge = (fulfillmentStatus, paymentStatus) => {
+    if (paymentStatus === 'refunded' && fulfillmentStatus === 'shipped') {
+      return { label: 'SHIPPED · REFUNDED', bg: '#fee2e2', text: '#991b1b' };
+    }
+    if (paymentStatus === 'refunded') {
+      return { label: 'REFUNDED', bg: '#fee2e2', text: '#991b1b' };
+    }
+    if (fulfillmentStatus === 'cancelled') {
+      return { label: 'CANCELLED', bg: '#f1f5f9', text: '#475569' };
+    }
+    switch (fulfillmentStatus) {
       case 'shipped':
         return { label: 'SHIPPED', bg: '#d1fae5', text: '#065f46' };
       case 'ready_to_ship':
@@ -394,11 +460,12 @@ export function OrdersTableClient({ orders: initialOrders }) {
   return (
     <div>
       {/* Filter Tabs */}
-      <div style={{ display: 'flex', gap: '8px', marginBottom: '16px' }}>
+      <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
         {[
           { key: 'all', label: `All Orders (${orders.length})` },
-          { key: 'unfulfilled', label: `Awaiting Fulfillment (${orders.filter(o => o.fulfillment_status !== 'shipped').length})` },
+          { key: 'unfulfilled', label: `Awaiting Fulfillment (${orders.filter(isAwaitingFulfillment).length})` },
           { key: 'shipped', label: `Shipped (${orders.filter(o => o.fulfillment_status === 'shipped').length})` },
+          { key: 'refunded', label: `Refunded / Cancelled (${orders.filter(isRefundedOrCancelled).length})` },
         ].map(tab => (
           <button
             key={tab.key}
@@ -443,7 +510,7 @@ export function OrdersTableClient({ orders: initialOrders }) {
               {filteredOrders.map(order => {
                 const totalReq = (order.items || []).reduce((sum, i) => sum + (i.quantity || 0), 0);
                 const totalScn = (order.items || []).reduce((sum, i) => sum + (i.scanned_quantity || 0), 0);
-                const badge = getStatusBadge(order.fulfillment_status);
+                const badge = getStatusBadge(order.fulfillment_status, order.payment_status);
 
                 return (
                   <tr key={order.id}>
@@ -472,7 +539,7 @@ export function OrdersTableClient({ orders: initialOrders }) {
                       </div>
                     </td>
                     <td style={{ fontWeight: '700', color: '#0f172a' }}>
-                      $${Number(order.total_amount || 0).toFixed(2)}
+                      ${Number(order.total_amount || 0).toFixed(2)}
                     </td>
                     <td>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -517,7 +584,9 @@ export function OrdersTableClient({ orders: initialOrders }) {
                         className="btn btn-outline"
                         style={{ padding: '5px 12px', fontSize: '12px', fontWeight: '600' }}
                       >
-                        {order.fulfillment_status === 'shipped' ? 'View Details' : 'Prepare & Fulfill'}
+                        {order.fulfillment_status === 'shipped' || order.fulfillment_status === 'cancelled' || order.payment_status === 'refunded'
+                          ? 'View Details'
+                          : 'Prepare & Fulfill'}
                       </button>
                     </td>
                   </tr>

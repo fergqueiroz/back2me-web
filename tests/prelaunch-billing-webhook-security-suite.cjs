@@ -263,6 +263,7 @@ async function main() {
       if (id === '@/lib/existing-subscriber-fulfillment') return { fulfillExistingSubscriberOrder: async () => {}, waitForFulfillmentLock: async () => {} };
       if (id === '@/lib/order-items') return { resolveReconciledHardwareItems: () => ({ items: [] }) };
       if (id === '@/lib/email-service') return { sendNewOrderNotifications: async () => {} };
+      if (id === '@/lib/stripe-refund-sync') return { extractInvoicePaymentIntentId: () => null, syncChargeRefundToOrder: async () => {}, syncRefundUpdateToOrder: async () => {}, syncCreditNoteRefundToOrder: async () => {} };
       return require(id);
     });
 
@@ -302,6 +303,7 @@ async function main() {
       if (id === '@/lib/existing-subscriber-fulfillment') return { fulfillExistingSubscriberOrder: async () => {}, waitForFulfillmentLock: async () => {} };
       if (id === '@/lib/order-items') return { resolveReconciledHardwareItems: () => ({ items: [] }) };
       if (id === '@/lib/email-service') return { sendNewOrderNotifications: async () => {} };
+      if (id === '@/lib/stripe-refund-sync') return { extractInvoicePaymentIntentId: () => null, syncChargeRefundToOrder: async () => {}, syncRefundUpdateToOrder: async () => {}, syncCreditNoteRefundToOrder: async () => {} };
       return require(id);
     });
 

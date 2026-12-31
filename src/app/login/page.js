@@ -1,10 +1,10 @@
 'use client';
 
-import { useState, Suspense } from 'react';
+import { useState, useMemo, Suspense } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { sanitizeAuthRedirect } from '@/lib/auth-redirect';
 import Link from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 
 function LoginForm() {
   const [email, setEmail] = useState('');
@@ -15,9 +15,9 @@ function LoginForm() {
   const [successMsg, setSuccessMsg] = useState('');
   const [error, setError] = useState('');
 
-  const supabase = createClient();
-  const router = useRouter();
+  const supabase = useMemo(() => createClient(), []);
   const searchParams = useSearchParams();
+  const authErrorParam = searchParams.get('error');
   const nextUrl = sanitizeAuthRedirect(
     searchParams.get('next') || searchParams.get('redirect') || searchParams.get('redirectTo'),
     '/dashboard'
@@ -28,6 +28,7 @@ function LoginForm() {
     setLoading(true);
     setError('');
     setSuccessMsg('');
+    let isNavigating = false;
 
     try {
       const callbackUrl = `${window.location.origin}/auth/callback?redirect=${encodeURIComponent(nextUrl)}`;
@@ -62,23 +63,22 @@ function LoginForm() {
           password,
         });
         if (error) throw error;
-        
-        // Link marketing session conversion
-        const mCookie = document.cookie.split('; ').find(row => row.startsWith('b2m_session='));
-        if (mCookie && data?.user) {
-          const sessionToken = mCookie.split('=')[1];
-          await supabase.from('marketing_sessions')
-            .update({ converted_user_id: data.user.id })
-            .eq('session_token', sessionToken)
-            .is('converted_user_id', null);
+        if (!data?.session || !data?.user) {
+          throw new Error('Unable to establish a sign-in session. Please try again.');
         }
 
-        router.push(nextUrl);
+        // Full navigation ensures fresh SSR/middleware requests carry the newly written
+        // Supabase auth cookies without hitting stale client Router Cache entries.
+        const safeDestination = sanitizeAuthRedirect(nextUrl, '/dashboard');
+        isNavigating = true;
+        window.location.assign(safeDestination);
       }
     } catch (err) {
       setError(err.message);
     } finally {
-      setLoading(false);
+      if (!isNavigating) {
+        setLoading(false);
+      }
     }
   };
 
@@ -136,9 +136,9 @@ function LoginForm() {
         )}
 
         {/* Messages */}
-        {error && (
+        {(error || authErrorParam === 'auth_failed') && (
           <div style={{ padding: '12px', backgroundColor: '#fef2f2', borderLeft: '4px solid #ef4444', color: '#991b1b', fontSize: '13px', marginBottom: '20px', borderRadius: '4px' }}>
-            {error}
+            {error || 'Your sign-in link is invalid or has expired. Please try signing in again.'}
           </div>
         )}
         {successMsg && (

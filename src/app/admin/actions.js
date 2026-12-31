@@ -727,6 +727,18 @@ export async function scanProductForOrder(orderId, scannedCode) {
       throw new Error(`Order not found: ${orderErr?.message || orderId}`);
     }
 
+    if (order.payment_status === 'refunded') {
+      throw new Error("Cannot prepare or allocate items: this order has been refunded.");
+    }
+
+    if (order.fulfillment_status === 'cancelled') {
+      throw new Error("Cannot prepare or allocate items: this order has been cancelled.");
+    }
+
+    if (order.payment_status !== 'paid') {
+      throw new Error("Cannot prepare or allocate items: order payment is not confirmed as paid.");
+    }
+
     if (order.fulfillment_status === 'shipped') {
       throw new Error("This order has already been marked as Shipped.");
     }
@@ -822,6 +834,9 @@ export async function scanProductForOrder(orderId, scannedCode) {
       })
       .eq('id', order.id)
       .eq('updated_at', order.updated_at)
+      .eq('payment_status', 'paid')
+      .neq('fulfillment_status', 'cancelled')
+      .neq('fulfillment_status', 'shipped')
       .select('*')
       .single();
 
@@ -890,6 +905,18 @@ export async function fulfillOrder(orderId, carrier, trackingNumber) {
       throw new Error(`Order not found: ${orderErr?.message || orderId}`);
     }
 
+    if (order.payment_status === 'refunded') {
+      throw new Error("Cannot mark order as shipped: this order has been refunded.");
+    }
+
+    if (order.fulfillment_status === 'cancelled') {
+      throw new Error("Cannot mark order as shipped: this order has been cancelled.");
+    }
+
+    if (order.payment_status !== 'paid') {
+      throw new Error("Cannot mark order as shipped: order payment is not confirmed as paid.");
+    }
+
     const totalRequired = (order.items || []).reduce((sum, i) => sum + (i.quantity || 0), 0);
     const totalScanned = (order.items || []).reduce((sum, i) => sum + (i.scanned_quantity || 0), 0);
 
@@ -910,6 +937,8 @@ export async function fulfillOrder(orderId, carrier, trackingNumber) {
         updated_at: shippedAt
       })
       .eq('id', order.id)
+      .eq('payment_status', 'paid')
+      .neq('fulfillment_status', 'cancelled')
       .select('*')
       .single();
 

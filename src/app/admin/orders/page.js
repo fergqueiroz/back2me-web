@@ -24,7 +24,9 @@ export default async function AdminOrdersPage() {
 
   // Workload calculations
   const totalOrders = orders.length;
-  const unfulfilledOrders = orders.filter(o => o.fulfillment_status !== 'shipped' && o.fulfillment_status !== 'cancelled');
+  const unfulfilledOrders = orders.filter(
+    o => o.payment_status === 'paid' && o.fulfillment_status !== 'shipped' && o.fulfillment_status !== 'cancelled'
+  );
   const shippedOrders = orders.filter(o => o.fulfillment_status === 'shipped');
 
   // Sum total pending unscanned hardware units across all unfulfilled orders (New Orders workload)
@@ -36,7 +38,9 @@ export default async function AdminOrdersPage() {
     });
   });
 
-  const totalRevenue = orders.reduce((sum, o) => sum + Number(o.total_amount || 0), 0);
+  const totalRevenue = orders
+    .filter(o => o.payment_status !== 'refunded')
+    .reduce((sum, o) => sum + Number(o.total_amount || 0), 0);
 
   return (
     <div className="admin-page">
@@ -82,7 +86,7 @@ export default async function AdminOrdersPage() {
         <div className="admin-stat-card">
           <div className="stat-label">Total Order Volume</div>
           <div className="stat-value">
-            $${totalRevenue.toFixed(2)}
+            ${totalRevenue.toFixed(2)}
           </div>
         </div>
       </div>

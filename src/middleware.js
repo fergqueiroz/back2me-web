@@ -2,6 +2,20 @@ import { createServerClient } from '@supabase/ssr';
 import { NextResponse } from 'next/server';
 import { sanitizeAuthRedirect, buildSafeRedirectUrl } from '@/lib/auth-redirect';
 
+/**
+ * Creates a redirect response while copying all refreshed Supabase auth cookies
+ * (preserving attributes like httpOnly, secure, sameSite, path, and maxAge)
+ * from `sourceResponse` so token rotations are never dropped on redirects.
+ */
+function redirectWithCookies(targetUrl, sourceResponse) {
+  const redirectResponse = NextResponse.redirect(targetUrl);
+  const cookiesToCopy = sourceResponse?.cookies?.getAll?.() || [];
+  for (const cookie of cookiesToCopy) {
+    redirectResponse.cookies.set(cookie);
+  }
+  return redirectResponse;
+}
+
 export async function middleware(request) {
   let supabaseResponse = NextResponse.next({ request });
 
@@ -14,7 +28,7 @@ export async function middleware(request) {
           return request.cookies.getAll();
         },
         setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value, options }) =>
+          cookiesToSet.forEach(({ name, value }) =>
             request.cookies.set(name, value)
           );
           supabaseResponse = NextResponse.next({ request });
@@ -40,7 +54,7 @@ export async function middleware(request) {
       '/dashboard'
     );
     loginUrl.searchParams.set('redirect', requestedDestination);
-    return NextResponse.redirect(loginUrl);
+    return redirectWithCookies(loginUrl, supabaseResponse);
   }
 
   // Admin access validation
@@ -49,21 +63,24 @@ export async function middleware(request) {
       .from('profiles')
       .select('role')
       .eq('id', user.id)
-      .single();
+      .maybeSingle();
 
     if (!profile || !['admin', 'support'].includes(profile.role)) {
-      // Redirect unauthorized users to the regular dashboard
-      return NextResponse.redirect(new URL('/dashboard', request.url));
+      // Redirect unauthorized users to the regular dashboard while preserving refreshed cookies
+      return redirectWithCookies(new URL('/dashboard', request.url), supabaseResponse);
     }
   }
 
-  // Redirect logged-in users away from login page (preserving validated destination)
+  // Redirect logged-in users away from login page (preserving validated destination & refreshed cookies)
   if (request.nextUrl.pathname === '/login' && user) {
     const rawTarget =
       request.nextUrl.searchParams.get('next') ||
       request.nextUrl.searchParams.get('redirect') ||
       request.nextUrl.searchParams.get('redirectTo');
-    return NextResponse.redirect(buildSafeRedirectUrl(rawTarget, request.url, '/dashboard'));
+    return redirectWithCookies(
+      buildSafeRedirectUrl(rawTarget, request.url, '/dashboard'),
+      supabaseResponse
+    );
   }
 
   return supabaseResponse;

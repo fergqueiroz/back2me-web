@@ -122,6 +122,7 @@ export async function POST(request) {
         const { data: unfulfilledOrders } = await adminSupabase
           .from('orders')
           .select('items')
+          .eq('payment_status', 'paid')
           .neq('fulfillment_status', 'shipped')
           .neq('fulfillment_status', 'cancelled');
 

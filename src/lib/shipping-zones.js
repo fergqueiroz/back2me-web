@@ -1,6 +1,6 @@
 // Exact preserved shipping zone pricing and timings
 export const shippingZones = {
-  domestic_eua: { name: "Domestic EUA", standard: 5.90, express: 21.90, std_time: "3-5 days", exp_time: "1-2 days", free_eligible: true },
+  domestic_eua: { name: "Domestic USA", standard: 5.90, express: 21.90, std_time: "3-5 days", exp_time: "1-2 days", free_eligible: true },
   canada: { name: "Canada", standard: 15.00, express: 44.90, std_time: "7-14 days", exp_time: "3-5 days", free_eligible: false },
   mexico: { name: "Mexico", standard: 15.00, express: 47.90, std_time: "10-21 days", exp_time: "5-7 days", free_eligible: false },
   europe: { name: "Europe", standard: 20.00, express: 64.90, std_time: "10-21 days", exp_time: "3-5 days", free_eligible: false },
